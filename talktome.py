@@ -61,6 +61,11 @@ DEFAULT_CONFIG = {
     "rich_paste": True,
     # Spoken commands like "bullet list ... bullet list", "numbered list", "bold ... end bold".
     "voice_formatting": True,
+    # Say a mark's name to type it: "semicolon", "open paren" ... "close paren", "open quote" ... "close quote",
+    # "dash", "hyphen", "question mark", "comma", "period". A mark you talk about ("a comma") stays as words.
+    "voice_punctuation": True,
+    # "First ... second ... third ..." (3 or more, in order) becomes a 1. 2. 3. list. Needs voice formatting on.
+    "auto_numbered_lists": True,
     # Panel at the bottom right listing the other shortcuts while you hold the hotkey.
     "shortcut_hints": True,
     # Show the words in the Listening pill while you talk (rough, from the Fast model). Off by default:
@@ -546,13 +551,21 @@ TRAINING = TrainingStore()
 
 # --------------------------------------------------------------------------- Spoken formatting
 # Say "bullet list" (or "numbered list") to start a list and say it again, or "end list", to finish.
-# Items are split on commas/periods, or on the word "bullet" / "next item" if you say it before each item.
+# Whisper often hears "end list" as "and list" / "in list"; those also close a list that is open.
+# Say "bullet" (or "next item", or "new line") before each item for exact control: then commas and periods
+# inside an item are left alone. Without those words, items split on sentences, and a sentence of short
+# comma-separated pieces ("eggs, milk, bread") splits on the commas too.
+# Saying "bullet" before two or more items starts a list on its own, no "bullet list" needed.
+# "First ... second ... third ..." becomes a 1. 2. 3. list (auto_numbered_lists, tray toggle).
 # Say "bold ... end bold" to make words bold. "colon" becomes ":".
 LIST_MARK = re.compile(
     r"[,.;]?\s*\b(?P<kind>"
-    r"(?:end|stop|close)\s+(?:of\s+)?(?:the\s+)?(?:bullet(?:ed)?\s+|numbered\s+)?(?:list|bullets|points)"
-    r"|bullet(?:ed)?[\s-]*(?:point[\s-]*)?list|bullet[\s-]*points"
-    r"|numbered[\s-]*list|number[\s-]*list"
+    r"(?:end|stop|close|exit)\s+(?:of\s+)?(?:the\s+)?(?:bullet(?:ed)?\s+|numbered\s+)?(?:list|bullets|points)"
+    r"|(?P<loose>(?:and|in)\s+(?:of\s+)?list)"
+    r"|(?:start\s+(?:a\s+)?|create\s+(?:a\s+)?|make\s+(?:a\s+)?)?bullet(?:ed)?[\s-]*(?:point[\s-]*)?list"
+    r"|bullet[\s-]*points"
+    r"|(?:start\s+(?:a\s+)?|create\s+(?:a\s+)?|make\s+(?:a\s+)?)?number(?:ed)?[\s-]*list"
+    r"|(?P<bullets>bullets)(?=[,.:;]|\s*$)"
     r")\b[,.;:]?\s*", re.I)
 # Strict: explicit closer ("end bold", "stop bold", "unbold"). Loose: Whisper often hears "end bold" as "and bold"/"in bold",
 # so those closers count only when the opening "bold" was said on its own (pause comma/period after it) or as "start bold".
@@ -561,50 +574,94 @@ BOLD = re.compile(r"\b(?:start\s+)?bold\b[,.:;]?\s*(?P<body>.+?)[,.;]?\s*\b(?:en
 BOLD_LOOSE = re.compile(r"(?:\bstart\s+bold\b[,.:;]?|\bbold[,.:;])\s*(?P<body>.+?)[,.;]?\s*\b(?:and|in)\s+bold\b", re.I | re.S)
 BOLD_OPEN = re.compile(r"^\s*(?:start\s+)?bold\b[,.:;]\s*(?P<body>\S.*?)[\s.,;]*$", re.I | re.S)
 SPOKEN_COLON = re.compile(r"[,.]?\s*\bcolon\b[,.]?", re.I)
-ITEM_WORD = re.compile(r"\b(?:bullet(?:\s+point)?|next\s+item|next\s+bullet)\b[,.:]?", re.I)
+# Said before each item. "\n" is what "new line" became in local_cleanup.
+ITEM_WORD = re.compile(r"[,.;:]?\s*\b(?:bullet(?:\s+point)?|next\s+(?:item|bullet|point)|new\s+(?:item|bullet))\b[,.:;]?\s*"
+                       r"|\s*\n\s*", re.I)
+_NUM_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten"
+_ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+# "First, ..." / "Secondly, ..." / "Number two, ..." at the start of the take or of a sentence/line.
+ORDINAL = re.compile(
+    r"(?:(?<=^)|(?<=[.!?:;]\s)|(?<=\n))\s*(?P<ord>(?:" + "|".join(_ORDINALS) + r")(?:ly)?"
+    r"|number\s+(?:" + _NUM_WORDS + r"|\d{1,2}))\b(?:\s+(?:of\s+all|thing|up|off))?[,.:;]?\s*", re.I)
 
 
-def _items(seg: str) -> list[str]:
-    if ITEM_WORD.search(seg):
-        parts = ITEM_WORD.split(seg)
-    elif re.search(r"[.;]\s*\S", seg.strip(" .;")):
-        parts = re.split(r"[.;\n]+", seg)  # whole sentences as items
-    else:
-        parts = re.split(r"[,\n]+", seg)
-    out = []
+def _ordinal_index(word: str) -> int:
+    w = word.lower().replace("ly", "") if word.lower().endswith("ly") else word.lower()
+    if w.startswith("number"):
+        n = w.split()[-1]
+        return int(n) if n.isdigit() else _NUM_WORDS.split("|").index(n) + 1
+    return _ORDINALS.index(w) + 1
+
+
+def _ordinal_run(text: str) -> list[re.Match]:
+    """The longest run of in-order ordinals starting at 1 ("first ... second ... third"), or []."""
+    run = []
+    for m in ORDINAL.finditer(text):
+        i = _ordinal_index(m.group("ord"))
+        if i == len(run) + 1:
+            run.append(m)
+        elif i == 1 and len(run) < 2:
+            run = [m]
+    return run
+
+
+def _clean_item(p: str) -> str:
+    p = re.sub(r"^\s*(?:and|then|also)\b\s*", "", p.strip(" ,.;:-\t\n"), flags=re.I)
+    p = re.sub(r"[,\s]+and$", "", p, flags=re.I).strip(" ,.;:-")
+    return re.sub(r"^(\*\*)?(\w)", lambda m: (m.group(1) or "") + m.group(2).upper(), p, count=1) if p else ""
+
+
+def _comma_split(sentence: str, short_only: bool) -> list[str]:
+    """Split on commas. "A, B, and send it to Sarah, Bob and Ann": everything after the "and ..." piece belongs
+    to that last item. With short_only, only split when every piece is 3 words or fewer (a grocery list)."""
+    parts = [p.strip() for p in sentence.split(",") if p.strip(" .;")]
+    if len(parts) < 2:
+        return [sentence]
+    merged = []
     for p in parts:
-        p = re.sub(r"^\s*(?:and|then|also)\b\s*", "", p.strip(" ,.;:-\t\n"), flags=re.I)
-        p = re.sub(r"[,\s]+and$", "", p, flags=re.I).strip(" ,.;:-")
-        if p:
-            out.append(re.sub(r"^(\*\*)?(\w)", lambda m: (m.group(1) or "") + m.group(2).upper(), p, count=1))
-    return out
-
-
-def apply_formatting(text: str) -> str:
-    """Turns spoken formatting commands into Markdown."""
-    t = SPOKEN_COLON.sub(":", text)
-    b = BOLD.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", t)
-    b = BOLD_LOOSE.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", b)
-    if b == t:
-        b = BOLD_OPEN.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", t)
-    t = b
-    pieces, pos, mode = [], 0, None
-    for m in LIST_MARK.finditer(t):
-        seg = t[pos:m.start()]
-        kind = m.group("kind").lower()
-        closing = kind.startswith(("end", "stop", "close")) or mode is not None
-        if mode is None and not closing:
-            pieces.append(("text", seg))
-            mode = "num" if kind.startswith("num") else "bullet"
-        elif mode is not None:
-            pieces.append((mode, seg))
-            mode = None
+        if merged and re.match(r"(?:and|or)\b", merged[-1], re.I) and len(merged) > 1:
+            merged[-1] += ", " + p
         else:
-            pieces.append(("text", seg))  # stray "end list"
-        pos = m.end()
-    pieces.append((mode or "text", t[pos:]))
-    if len(pieces) == 1:
-        return text if t == text else t
+            merged.append(p)
+    if any(len(re.findall(r"\w+", p)) > 3 for p in merged):
+        return [sentence] if short_only else merged
+    # A short list: "eggs, milk and bread" -> eggs / milk / bread.
+    last = re.split(r"\s+(?:and|or)\s+", merged[-1])
+    return merged[:-1] + last if len(last) == 2 else merged
+
+
+def _items(seg: str, kind: str = "bullet") -> list[str]:
+    if ITEM_WORD.search(seg.strip()):
+        parts = ITEM_WORD.split(seg)  # explicit markers win; punctuation inside items is kept
+    elif len(run := _ordinal_run(seg)) >= 2:
+        parts = [seg[:run[0].start()]] + [seg[m.end():(run[i + 1].start() if i + 1 < len(run) else len(seg))]
+                                         for i, m in enumerate(run)]
+    elif re.search(r"[.;?!]\s*\S", seg.strip(" .;")):
+        parts = [p for s in re.split(r"(?<=[.;?!])\s+", seg) for p in _comma_split(s, short_only=True)]
+    else:
+        parts = _comma_split(seg, short_only=False)
+    return [c for c in (_clean_item(p) for p in parts) if c]
+
+
+def _auto_numbered(t: str) -> list[tuple[str, str]] | None:
+    """Wispr Flow style: "first ... second ... third ..." (3 or more, in order) becomes a numbered list.
+    The last item ends at its first sentence end when more text follows."""
+    run = _ordinal_run(t)
+    if len(run) < 3:
+        return None
+    items = [t[m.end():(run[i + 1].start() if i + 1 < len(run) else len(t))] for i, m in enumerate(run)]
+    last, after = items[-1], ""
+    m = re.search(r"[.!?]\s+(?=\S)", last)
+    if m:
+        last, after = last[:m.end()], last[m.end():]
+    items[-1] = last
+    pieces = [("text", t[:run[0].start()])]
+    pieces.append(("num", "\n".join(i.strip() for i in items)))
+    pieces.append(("text", after))
+    return pieces
+
+
+def _render(pieces: list[tuple[str, str]]) -> str:
     out = ""
     for kind, seg in pieces:
         if kind == "text":
@@ -615,7 +672,7 @@ def apply_formatting(text: str) -> str:
                 out += "\n"
             out += seg[0].upper() + seg[1:] if out.endswith("\n") else seg
         else:
-            items = _items(seg)
+            items = _items(seg, kind)
             if not items:
                 continue
             if out and not out.endswith("\n"):
@@ -623,6 +680,115 @@ def apply_formatting(text: str) -> str:
             for i, it in enumerate(items, 1):
                 out += (f"{i}. " if kind == "num" else "- ") + it + "\n"
     return out.strip("\n") + ("\n" if out.endswith("\n") else "")
+
+
+def apply_formatting(text: str) -> str:
+    """Turns spoken formatting commands into Markdown."""
+    t = SPOKEN_COLON.sub(lambda m: m.group(0) if _TALKING_ABOUT.search(m.string[:m.start()]) else ":", text)
+    b = BOLD.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", t)
+    b = BOLD_LOOSE.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", b)
+    if b == t:
+        b = BOLD_OPEN.sub(lambda m: f"**{m.group('body').strip(' ,.;')}**", t)
+    t = b
+    pieces, pos, mode = [], 0, None
+    for m in LIST_MARK.finditer(t):
+        if m.start() < pos:
+            continue
+        kind = m.group("kind").lower()
+        loose = m.group("loose") is not None
+        if loose and mode is None:
+            continue  # "and list" / "in list" are ordinary words unless a list is open
+        seg = t[pos:m.start()]
+        closing = loose or kind.startswith(("end", "stop", "close", "exit")) or mode is not None
+        if mode is None and not closing:
+            pieces.append(("text", seg + ("." if t[m.start()] == "." else "")))
+            mode = "num" if re.search(r"\bnumber", kind) else "bullet"
+        elif mode is not None:
+            pieces.append((mode, seg))
+            mode = None
+        else:
+            pieces.append(("text", seg))  # stray "end list"
+        pos = m.end()
+    pieces.append((mode or "text", t[pos:]))
+    if len(pieces) == 1:
+        # No "bullet list": "bullet" before two or more items, or first/second/third, still makes a list.
+        words = [m for m in ITEM_WORD.finditer(t) if "\n" not in m.group(0)]
+        if len(words) >= 2:
+            pieces = [("text", t[:words[0].start()]), ("bullet", t[words[0].start():])]
+        elif CFG.get("auto_numbered_lists", True):
+            pieces = _auto_numbered(t) or pieces
+    if len(pieces) == 1:
+        return text if t == text else t
+    return _render(pieces)
+
+
+# --------------------------------------------------------------------------- Spoken punctuation
+# Say the name of a mark to type it: "semicolon", "open paren" ... "close paren", "open quote" ... "close quote",
+# "dash" (em dash), "hyphen", "question mark", "exclamation point", "dot dot dot", "comma", "period".
+# Whisper usually adds its own comma or period around a spoken mark (you pause); those are dropped.
+# A mark you talk about ("a comma", "the period", "a period of time") is left as words.
+# Kinds: "L" attaches to the word before (", ; : ) ."), "R" attaches to the word after ("( and open quote"),
+# "J" joins both sides (hyphen, em dash). "E" marks end a sentence, so the next word is capitalized.
+_PUNCT_WORDS = [
+    (r"semi[\s-]?colons?", ";", "L"),
+    (r"colon", ":", "L"),
+    (r"comma", ",", "L"),
+    (r"(?:period|full\s+stop)", ".", "E"),
+    (r"question\s+mark", "?", "E"),
+    (r"exclamation\s+(?:point|mark)", "!", "E"),
+    (r"(?:ellipsis|dot\s+dot\s+dot)", "...", "L"),
+    (r"(?:open|left|start)\s+(?:paren|parens|parenthesis|parentheses|parenthese)", "(", "R"),
+    (r"(?:close|closed|right|end)\s+(?:paren|parens|parenthesis|parentheses|parenthese)", ")", "L"),
+    (r"(?:open|left)\s+bracket", "[", "R"),
+    (r"(?:close|closed|right)\s+bracket", "]", "L"),
+    (r"(?:open|begin|start)\s+quotes?", "\"", "R"),
+    (r"(?:close|closed|end)\s+quotes?|unquote", "\"", "L"),
+    (r"(?:em|m)[\s-]?dash|dash", "\u2014", "J"),
+    (r"hyphen", "-", "J"),
+]
+PUNCT_WORD = re.compile(
+    r"(?P<pre>[ \t]*[,.;:!?]*[ \t]*)\b(?P<w>" + "|".join(f"(?:{p})" for p, _, _ in _PUNCT_WORDS) + r")\b"
+    r"(?P<post>[,.;:!?]*)(?P<sp>[ \t]*)", re.I)
+_PUNCT_LOOKUP = [(re.compile(p + r"$", re.I), s, k) for p, s, k in _PUNCT_WORDS]
+# Words that mean you're talking about the mark, not asking for it.
+_TALKING_ABOUT = re.compile(r"\b(?:a|an|the|this|that|each|every|one|no|any|your|my|oxford|serial|trial|grace|"
+                            r"waiting|time|same|short|long|test|cooling|of)\s*$", re.I)
+_LOWER, _UPPER = "\x00", "\x01"
+
+
+def apply_spoken_punctuation(text: str) -> str:
+    if not PUNCT_WORD.search(text):
+        return text
+
+    def sub(m: re.Match) -> str:
+        if _TALKING_ABOUT.search(m.string[:m.start("w")]):
+            return m.group(0)
+        word = m.group("w")
+        if word.lower() in ("period", "dash") and re.match(r"\s*of\b", m.string[m.end("w"):], re.I):
+            return m.group(0)  # "period of time", "dash of salt"
+        sym, kind = next((s, k) for rx, s, k in _PUNCT_LOOKUP if rx.match(word))
+        whisper_end = bool(re.search(r"[.!?]", m.group("post")))  # Whisper thought a sentence ended here
+        if kind == "R":
+            # Keep a real sentence end and drop pause commas. "3. Open paren. Maybe" (the command said as its own
+            # sentence) is all pauses, so both periods go.
+            keep = "" if whisper_end else re.sub(r"[^.!?:;]", "", m.group("pre"))
+            return keep + " " + sym + (_LOWER if whisper_end and not keep else "")
+        if kind == "J":
+            return sym + (_LOWER if whisper_end else "")
+        if kind == "E":
+            return sym + " " + _UPPER
+        return sym + " " + (_LOWER if whisper_end else "")
+
+    t = PUNCT_WORD.sub(sub, text)
+    t = re.sub(_LOWER + r"(\s*)(?!I\b|I')([A-Z])(?=[a-z])", lambda m: m.group(1) + m.group(2).lower(), t)
+    t = re.sub(_UPPER + r"(\s*)([a-z])", lambda m: m.group(1) + m.group(2).upper(), t)
+    t = t.replace(_LOWER, "").replace(_UPPER, "")
+    t = re.sub(r"[ \t]+([,.;:!?)\]])", r"\1", t)          # no space before closing marks
+    t = re.sub(r"([(\[])[ \t]+", r"\1", t)                 # none after opening ones
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"[ \t]+(\n|$)", r"\1", t)
+    t = re.sub(r"^[ \t]+", "", t)
+    return t
 
 
 def markdown_to_html(md: str) -> str | None:
@@ -900,10 +1066,16 @@ SHORTCUTS = [
 # Spoken commands, listed in the tray menu. Rows marked True need voice formatting on.
 VOICE_HINTS = [
     ("\"new line\" / \"new paragraph\"", "Line breaks", False),
-    ("\"bullet list\" ... \"bullet list\"", "Bulleted list", True),
+    ("\"bullet list\" ... \"end list\"", "Bulleted list", True),
+    ("\"bullet\" before each item", "One bullet per item", True),
     ("\"numbered list\" ... \"end list\"", "1. 2. 3. list", True),
+    ("\"first\" ... \"second\" ... \"third\"", "1. 2. 3. list", True),
     ("\"bold\" ... \"end bold\"", "Bold text", True),
-    ("\"colon\"", "Types :", True),
+    ("\"open paren\" ... \"close paren\"", "( )", False),
+    ("\"open quote\" ... \"close quote\"", "\" \"", False),
+    ("\"semicolon\" / \"colon\"", "; :", False),
+    ("\"dash\" / \"hyphen\"", "\u2014 -", False),
+    ("\"question mark\" / \"comma\" / \"period\"", "? , .", False),
 ]
 KEY_NAMES = {"windows": "Win", "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift"}
 
@@ -1807,6 +1979,8 @@ class App:
             log.info("Nothing heard / discarded: %r", raw)
             return
         text = LISTS.fix(local_cleanup(raw))
+        if CFG["voice_punctuation"]:
+            text = apply_spoken_punctuation(text)
         if self.cleaner.enabled:
             self.overlay.show("Polishing", "#a855f7")
             text = self.cleaner.clean(text)
@@ -1891,6 +2065,12 @@ class App:
             pystray.MenuItem("Settings (restart to apply)", open_config),
             pystray.MenuItem("Voice formatting (bullets, bold)", lambda icon, item: self._toggle_setting("voice_formatting"),
                              checked=lambda i: CFG["voice_formatting"]),
+            pystray.MenuItem("Spoken punctuation (semicolon, parentheses)",
+                             lambda icon, item: self._toggle_setting("voice_punctuation"),
+                             checked=lambda i: CFG["voice_punctuation"]),
+            pystray.MenuItem("Auto lists from first, second, third",
+                             lambda icon, item: self._toggle_setting("auto_numbered_lists"),
+                             checked=lambda i: CFG["auto_numbered_lists"]),
             pystray.MenuItem("Voice commands", pystray.Menu(*(
                 pystray.MenuItem(f"{k}  \u2192  {a}", None, enabled=False) for k, a, _ in VOICE_HINTS))),
             pystray.MenuItem("Live preview while talking", lambda icon, item: self._toggle_setting("live_preview"),

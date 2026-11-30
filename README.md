@@ -1,0 +1,69 @@
+# Talk To Me
+
+Push-to-talk dictation for Windows. Hold **Ctrl + Win**, speak, release: the text is pasted into whatever text box has focus. Speech recognition runs locally on your GPU (faster-whisper, `large-v3-turbo`), so there are no usage limits and no internet needed.
+
+## Install
+
+1. Download [TalkToMe.zip](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe.zip), right-click it and choose **Extract All** (running it from inside the zip won't work).
+2. Open the extracted folder and double-click **Install Talk To Me**. If Windows shows a blue "Windows protected your PC" box, click **More info** > **Run anyway**.
+3. Wait for "All done". The first install downloads about 1 to 3 GB and takes a few minutes.
+
+What it does, with no admin rights needed:
+
+- Installs into `%USERPROFILE%\TalkToMe` with its own Python environment. If Python 3.12 isn't installed, it offers to install it for your account (via winget), or opens the download page.
+- With an NVIDIA graphics card it runs on the GPU (`large-v3-turbo` for Accurate, `small.en` for Fast). Without one it runs on the CPU with smaller models (`small.en` for Accurate, `base.en` for Fast) so it stays quick, and skips the 1 GB of GPU libraries.
+- Adds Startup, Start menu and Desktop shortcuts and launches the app. A red mic icon appears in the system tray.
+- Updates install themselves (see below). Running the installer again also updates and keeps your config.json. If something fails, the window says why and the details are in `%USERPROFILE%\TalkToMe\install.log`.
+- If the window says running scripts is disabled, your company blocks PowerShell scripts by policy; IT has to allow it.
+- **Uninstall Talk To Me** removes the app, its shortcuts and settings.
+
+Windows only. Most co-workers are on Macs, which would need a separate version.
+
+## Updates
+
+Talk To Me updates itself from this GitHub repo. About 20 seconds after it starts, and then every 6 hours, it checks the latest release (one small download, so dictation is never slowed).
+
+- Found at start-up: it waits until you're not dictating, shows "Updating Talk To Me...", and restarts on the new version.
+- Found later in the day: you get a Windows notification and a **Restart to update** item in the tray. Otherwise it installs the next time Talk To Me starts (e.g. at sign-in).
+- Tray: **Check for updates** checks right away and installs if there's something new. **Install updates automatically** turns the background checks off.
+- Your config.json and logs are kept. The replaced files are kept in `%USERPROFILE%\TalkToMe\previous-version`, and if an update fails, the old version is put back automatically (details in talktome.log).
+
+Publishing an update (for the maintainer): bump `VERSION`, commit, then push a matching tag, e.g. `git tag -a v1.0.1 -m "What changed" && git push origin main v1.0.1`. The Release workflow checks that the tag matches VERSION and publishes TalkToMe.zip.
+
+## Use
+
+- Hold Ctrl+Win and talk. A small "Listening" pill appears at the bottom of the screen. Release to paste.
+- Say "new line" or "new paragraph" for line breaks. Filler words (um, uh) are removed.
+- Pressing another key while holding (e.g. Ctrl+Win+Left) cancels dictation, so normal Windows shortcuts still work.
+- **Ctrl+Win+Shift** flips between Accurate and Fast (a "Fast mode" / "Accurate mode" notice pops up). In Fast mode the Listening pill shows ⚡ and the tray mic gets a lightning bolt badge.
+- **Ctrl+Win+Alt** (hold) dictates into the scratchpad window instead of the focused app. Each dictation is also copied to the clipboard; the window has Copy all and Clear.
+- **Voice formatting** (tray toggle): say "bullet list" to start a list and "bullet list" again (or "end list") to finish. Items split on commas, on sentences, or on the word "bullet" said before each item. "numbered list" makes 1. 2. 3. Say "bold", pause, the words, then "end bold" (Whisper often hears it as "and bold" or "in bold", which also work). A take that starts with "Bold." with no ending is bolded to the end. "colon" types ":".
+  - Formatted text is pasted as Markdown (`- item`, `**bold**`) for plain text boxes, plus HTML so Word, Outlook, Gmail and Google Docs show real bullets and bold. Turn off `rich_paste` in config.json for Markdown only.
+- **Shortcut hints**: while you hold Ctrl+Win, a panel in the bottom-right corner lists the other key shortcuts (after 0.25 s, so quick Windows shortcuts don't flash it). To add a row, edit `SHORTCUTS` / `VOICE_HINTS` in talktome.py. Turn off from the tray or with `shortcut_hints` in config.json.
+- **Live preview** (off by default, tray toggle): the Listening pill shows your words about once a second while you talk, using the Fast model. It shows only the last few words so it stays readable. The final text is still the full pass. If you let go while a preview pass is running, the paste can come about 0.3 s later.
+- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
+
+## Settings
+
+Edit `%USERPROFILE%\TalkToMe\config.json`, then open **Talk To Me** from the Desktop or Start menu. If it's already running, that restarts it with the new settings.
+
+- `hotkey`: e.g. `["ctrl", "windows"]`, `["ctrl", "alt"]`, `["right ctrl"]`
+- `model`: `large-v3-turbo` (default, most accurate) or `small.en` (about 3x faster, a few more mistakes). Easiest to switch from the tray's Speed menu.
+- `vocabulary`: names and jargon Whisper should spell your way
+- `output_mode`: `paste` (default) or `type` (for apps that block paste)
+- `llm_cleanup` + `anthropic_api_key`: optional Claude pass that fixes mis-heard words, punctuation and false starts. Off by default; adds about a second. `llm_model` defaults to `claude-opus-5-5` at `low` effort; `claude-haiku-5-5` is faster and cheaper.
+
+## Measured on this laptop (NVIDIA T1200), time from letting go to text
+
+| Take | Before | Accurate now | Fast now |
+|---|---|---|---|
+| 4 s phrase | 1.9 s | 1.5 s | 0.4 s |
+| 9 s prompt | 1.8 s | 1.5 s | 0.5 s |
+| 39 s ramble | 3.8 s | 1.5 s | 0.4 s |
+
+Each pass costs about 1.5 s on this GPU no matter how short the clip, so long takes are transcribed in pieces while you're still talking, and a tiny model keeps the GPU awake during the hold.
+
+## Notes
+
+- The mic stays open in the background so recording starts instantly. Windows shows the mic-in-use icon; audio is only kept while the keys are held.
+- It can't paste into apps running as administrator unless it's also run as administrator.

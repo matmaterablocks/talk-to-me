@@ -1,0 +1,30 @@
+# Push a tag like v1.0.1 (matching the VERSION file) and this publishes a release with
+# TalkToMe.zip and VERSION attached. Installed copies check that VERSION and update themselves.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches VERSION
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match VERSION $v"; exit 1; }
+      - name: Build TalkToMe.zip
+        run: |
+          mkdir -p dist/TalkToMe
+          cp talktome.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
+             talktome.ico install.ps1 "Install Talk To Me.cmd" "Uninstall Talk To Me.cmd" README.md dist/TalkToMe/
+          cd dist && zip -r -X TalkToMe.zip TalkToMe
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"
+          gh release create "$GITHUB_REF_NAME" dist/TalkToMe.zip VERSION \
+            --title "Talk To Me $GITHUB_REF_NAME" --notes "${notes:-Talk To Me $GITHUB_REF_NAME}"

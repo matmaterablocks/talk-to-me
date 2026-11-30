@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+config.json
+*.log
+venv/
+update/
+update-*/
+update-download.zip
+previous-version/
+dist/

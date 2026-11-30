@@ -41,7 +41,10 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1
   - Formatted text is pasted as Markdown (`- item`, `**bold**`) for plain text boxes, plus HTML so Word, Outlook, Gmail and Google Docs show real bullets and bold. Turn off `rich_paste` in config.json for Markdown only.
 - **Shortcut hints**: while you hold Ctrl+Win, a panel in the bottom-right corner lists the other key shortcuts (after 0.25 s, so quick Windows shortcuts don't flash it). To add a row, edit `SHORTCUTS` / `VOICE_HINTS` in talktome.py. Turn off from the tray or with `shortcut_hints` in config.json.
 - **Live preview** (off by default, tray toggle): the Listening pill shows your words about once a second while you talk, using the Fast model. It shows only the last few words so it stays readable. The final text is still the full pass. If you let go while a preview pass is running, the paste can come about 0.3 s later.
-- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
+- **Your word list** (`words.txt`, tray: My words > Edit word list): names and jargon, one per line. They're given to Whisper as spelling hints. Only the first 500 characters are used (`max_hint_chars`), so put the most important words first. Tested: the list size made no measurable difference to speed.
+- **Auto-fixes** (`fixes.txt`): lines like `Matthew -> Mathew`. After each dictation, those words are swapped (whole words, any capitals, `Matthew's` too). Takes well under a millisecond. Easiest way to add one: tray > **Fix a word...**, select the wrong word in your last dictation, type what it should be, Save. It can also add the right word to your word list.
+  - Both files are re-read when you save them (no restart) and are kept through updates and reinstalls.
+- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Fix a word, My words, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
 
 ## Settings
 
@@ -49,7 +52,7 @@ Edit `%USERPROFILE%\TalkToMe\config.json`, then open **Talk To Me** from the Des
 
 - `hotkey`: e.g. `["ctrl", "windows"]`, `["ctrl", "alt"]`, `["right ctrl"]`
 - `model`: `large-v3-turbo` (default, most accurate) or `small.en` (about 3x faster, a few more mistakes). Easiest to switch from the tray's Speed menu.
-- `vocabulary`: names and jargon Whisper should spell your way
+- `vocabulary`: starter words used to create `words.txt` the first time (edit `words.txt` after that)
 - `output_mode`: `paste` (default) or `type` (for apps that block paste)
 - `llm_cleanup` + `anthropic_api_key`: optional Claude pass that fixes mis-heard words, punctuation and false starts. Off by default; adds about a second. `llm_model` defaults to `claude-opus-5-5` at `low` effort; `claude-haiku-5-5` is faster and cheaper.
 

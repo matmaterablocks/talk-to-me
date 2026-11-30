@@ -8,10 +8,18 @@ How it works:
    heavy imports: it copies the new files over the old ones, keeps config.json and the logs,
    runs pip only if requirements changed, and keeps the old files in "previous-version".
    If anything fails, the old files are put back and the app starts as before.
+
+The packaged app (TalkToMe.exe, installed by TalkToMe-Setup.exe) updates differently: download()
+fetches TalkToMe-Update.exe (the same installer without the GPU libraries), checks it against
+SHA256SUMS.txt, and apply_staged() runs it silently once the app is idle. No pip, no PowerShell.
+
+IT can point updates somewhere else (an https:// URL or a folder/UNC path holding VERSION,
+SHA256SUMS.txt and TalkToMe-Update.exe) with the UpdateSource policy, or turn them off.
 """
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import logging
 import os
 import shutil
@@ -23,8 +31,11 @@ import zipfile
 from pathlib import Path
 
 REPO = "matmaterablocks/talk-to-me"
-APP_DIR = Path(__file__).resolve().parent
-STAGE = APP_DIR / "update"               # downloaded, not installed yet
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TalkToMe" if FROZEN else APP_DIR
+INSTALLER = "TalkToMe-Update.exe"        # packaged app: the update installer attached to each release
+STAGE = DATA_DIR / "update"              # downloaded, not installed yet
 READY = STAGE / ".ready"                 # holds the staged version; written last
 BACKUP = APP_DIR / "previous-version"
 KEEP = {"config.json", "words.txt", "fixes.txt", "talktome.log", "install.log"}   # never replaced by an update
@@ -41,7 +52,7 @@ def _ver(s: str) -> tuple:
 
 def current_version() -> str:
     try:
-        return (APP_DIR / "VERSION").read_text(encoding="utf-8").strip()
+        return (Path(getattr(sys, "_MEIPASS", APP_DIR)) / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
         return "0"
 
@@ -53,29 +64,57 @@ def staged_version() -> str | None:
         return None
 
 
-def _url(name: str, repo: str) -> str:
-    return f"https://github.com/{repo or REPO}/releases/latest/download/{name}"
-
-
-def _open(url: str, timeout: float):
-    req = urllib.request.Request(url, headers={"User-Agent": "TalkToMe-updater"})
+def _open(name: str, repo: str, timeout: float, source: str = ""):
+    """Opens a release file: from GitHub, or from the UpdateSource policy (a URL or a folder)."""
+    if source and not source.lower().startswith(("https://", "http://")):
+        return open(Path(source) / name, "rb")
+    base = source.rstrip("/") if source else f"https://github.com/{repo or REPO}/releases/latest/download"
+    req = urllib.request.Request(f"{base}/{name}", headers={"User-Agent": "TalkToMe-updater"})
     return urllib.request.urlopen(req, timeout=timeout)  # uses the Windows proxy settings
 
 
-def check(repo: str = "") -> str | None:
+def check(repo: str = "", source: str = "") -> str | None:
     """The latest release's version if it's newer than this install, else None. Raises if offline."""
-    with _open(_url("VERSION", repo), 15) as r:
+    with _open("VERSION", repo, 15, source) as r:
         latest = r.read(64).decode("utf-8", "replace").strip()
     return latest if _ver(latest) > _ver(current_version()) else None
 
 
-def download(repo: str = "") -> str:
-    """Downloads and unpacks the latest TalkToMe.zip into the update folder. Returns its version."""
+def _download_installer(repo: str, source: str) -> str:
+    """Packaged app: fetches TalkToMe-Update.exe and checks its SHA-256 against SHA256SUMS.txt."""
+    with _open("SHA256SUMS.txt", repo, 15, source) as r:
+        sums = r.read(1 << 16).decode("utf-8", "replace")
+    want = next((ln.split()[0].lower() for ln in sums.splitlines()
+                 if len(ln.split()) == 2 and ln.split()[1].lstrip("*") == INSTALLER), None)
+    if not want:
+        raise ValueError(f"SHA256SUMS.txt doesn't list {INSTALLER}")
+    with _open("VERSION", repo, 15, source) as r:
+        version = r.read(64).decode("utf-8", "replace").strip()
+    shutil.rmtree(STAGE, ignore_errors=True)
+    STAGE.mkdir(parents=True, exist_ok=True)
+    exe = STAGE / INSTALLER
+    h = hashlib.sha256()
+    with _open(INSTALLER, repo, 120, source) as r, open(exe, "wb") as f:
+        while chunk := r.read(1 << 20):
+            h.update(chunk)
+            f.write(chunk)
+    if h.hexdigest() != want:
+        shutil.rmtree(STAGE, ignore_errors=True)
+        raise ValueError(f"{INSTALLER} doesn't match SHA256SUMS.txt; not installing it")
+    READY.write_text(version, encoding="utf-8")
+    log.info("Update %s downloaded and verified; it installs when Talk To Me next starts.", version)
+    return version
+
+
+def download(repo: str = "", source: str = "") -> str:
+    """Downloads the latest version into the update folder. Returns its version."""
+    if FROZEN:
+        return _download_installer(repo, source)
     tmp_zip = APP_DIR / "update-download.zip"
     tmp_dir = APP_DIR / "update-unpacking"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     try:
-        with _open(_url("TalkToMe.zip", repo), 60) as r, open(tmp_zip, "wb") as f:
+        with _open("TalkToMe.zip", repo, 60, source) as r, open(tmp_zip, "wb") as f:
             shutil.copyfileobj(r, f, 1 << 20)
         with zipfile.ZipFile(tmp_zip) as z:
             for name in z.namelist():  # refuse paths that would land outside the folder
@@ -142,6 +181,8 @@ def apply_staged(mutex_name: str, quit_event_name: str) -> bool:
         log.info("Skipping downloaded update %s: %s is already installed.", version, current_version())
         shutil.rmtree(STAGE, ignore_errors=True)
         return False
+    if FROZEN:
+        return _run_installer(version)
     if not _wait_for_old_copy(mutex_name, quit_event_name):
         log.warning("Another copy of Talk To Me is still running; installing the update next time.")
         return False
@@ -183,7 +224,42 @@ def apply_staged(mutex_name: str, quit_event_name: str) -> bool:
     return True
 
 
+_installer_started = False
+
+
+def _run_installer(version: str) -> bool:
+    """Packaged app: starts the verified update installer silently. It closes this app, replaces the
+    program files (settings and models in %LOCALAPPDATA%\\TalkToMe are untouched) and starts the new version."""
+    global _installer_started
+    exe = STAGE / INSTALLER
+    READY.unlink(missing_ok=True)  # one try per download, so a failing installer can't loop
+    if not exe.is_file():
+        return False
+    log.info("Installing update %s (was %s) with %s.", version, current_version(), exe)
+    subprocess.Popen([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LAUNCH",
+                      f"/LOG={DATA_DIR / 'update-install.log'}"], cwd=str(STAGE), close_fds=True,
+                     creationflags=0x00000008 | 0x00000200)
+    _installer_started = True
+    return True
+
+
+def cleanup() -> None:
+    """Removes an update installer that has already run."""
+    if FROZEN and not READY.exists():
+        shutil.rmtree(STAGE, ignore_errors=True)
+
+
 def relaunch() -> None:
-    """Starts a fresh copy of the app, detached from this one."""
+    """Starts a fresh copy of the app, detached from this one (or, for the packaged app with an update
+    waiting, the update installer, which starts the app when it's done)."""
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    if FROZEN:
+        if _installer_started:
+            return
+        version = staged_version()
+        if version and _ver(version) > _ver(current_version()) and _run_installer(version):
+            return
+        subprocess.Popen([sys.executable], cwd=str(APP_DIR), close_fds=True, creationflags=flags)
+        return
     subprocess.Popen([sys.executable, str(APP_DIR / "talktome.py")], cwd=str(APP_DIR), close_fds=True,
-                     creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                     creationflags=flags)

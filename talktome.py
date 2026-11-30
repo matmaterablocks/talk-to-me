@@ -20,8 +20,16 @@ from pathlib import Path
 
 APP_NAME = "TalkToMe"
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-DATA_DIR = Path(__file__).resolve().parent  # config and log live next to the app
+# Two ways to run:
+# - From source (install.ps1, a venv): config, logs and lists live next to talktome.py, as before.
+# - Packaged (TalkToMe.exe from TalkToMe-Setup.exe): the program is in its install folder, and each user's
+#   settings, lists, logs and speech models are in %LOCALAPPDATA%\TalkToMe.
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # bundled read-only files (VERSION)
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME if FROZEN else APP_DIR
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+MODELS_DIR = DATA_DIR / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_PATH = DATA_DIR / "talktome.log"
 
@@ -90,6 +98,31 @@ DEFAULT_CONFIG = {
 }
 
 
+def migrate_from_script_install() -> None:
+    """First start of the packaged app for someone who used the source version: bring over their
+    settings, word lists and training clips from %USERPROFILE%\\TalkToMe (copied; the old folder stays)."""
+    old = Path.home() / APP_NAME
+    if not FROZEN or CONFIG_PATH.exists() or not (old / "config.json").is_file():
+        return
+    import shutil
+    for name in ("config.json", "words.txt", "fixes.txt"):
+        try:
+            if (old / name).is_file():
+                shutil.copy2(old / name, DATA_DIR / name)
+        except OSError as e:
+            log.warning("Could not copy %s from the old install: %s", name, e)
+    try:
+        if (old / "training").is_dir():
+            shutil.copytree(old / "training", DATA_DIR / "training", dirs_exist_ok=True)
+    except OSError as e:
+        log.warning("Could not copy training clips from the old install: %s", e)
+    log.info("Copied settings from the old install in %s.", old)
+
+
+migrate_from_script_install()
+CONFIG_IS_NEW = not CONFIG_PATH.exists()
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if CONFIG_PATH.exists():
@@ -103,10 +136,76 @@ def load_config() -> dict:
 
 
 CFG = load_config()
+
+
+# --------------------------------------------------------------------------- IT policies
+# An administrator can lock settings with registry values under SOFTWARE\Policies\TalkToMe (HKLM wins over
+# HKCU; see packaging/policy for the Group Policy template). Read once at start; they override config.json.
+#   Updates         DWORD  0 = never contact the update server, 1 = only when the user clicks Check for
+#                          updates, 2 = automatic (default)
+#   UpdateSource    string where updates come from instead of GitHub: an https:// URL or a folder/UNC path
+#                          holding VERSION, SHA256SUMS.txt and TalkToMe-Update.exe
+#   ModelDownloads  DWORD  0 = never download speech models from huggingface.co
+#   ModelSource     string folder/UNC path with model folders (e.g. \\server\share\TalkToMe\models\small.en)
+#   CloudCleanup    DWORD  0 = the optional Claude text cleanup can't be turned on
+def read_policies() -> dict:
+    out: dict = {}
+    try:
+        import winreg
+    except ImportError:
+        return out
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):  # HKLM last, so it wins
+        try:
+            key = winreg.OpenKey(hive, r"SOFTWARE\Policies\TalkToMe")
+        except OSError:
+            continue
+        with key:
+            i = 0
+            while True:
+                try:
+                    name, value, _ = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                out[name] = value
+                i += 1
+    return out
+
+
+POLICY = read_policies()
+if POLICY:
+    log.info("IT policy in effect: %s", ", ".join(f"{k}={v}" for k, v in sorted(POLICY.items())))
+if POLICY.get("CloudCleanup") == 0:
+    CFG["llm_cleanup"] = False
+
+
+_UPDATE_MODE: list = []
+
+
+def update_mode() -> int:
+    """0 = updates off, 1 = manual only, 2 = automatic (if the user hasn't turned that off)."""
+    if not _UPDATE_MODE:
+        _UPDATE_MODE.append(_update_mode())
+    return _UPDATE_MODE[0]
+
+
+def _update_mode() -> int:
+    if FROZEN:
+        try:  # an all-users install in Program Files is updated by IT, not by the app
+            probe = APP_DIR / ".write-test"
+            probe.write_bytes(b"")
+            probe.unlink()
+        except OSError:
+            return 0
+    try:
+        return max(0, min(2, int(POLICY.get("Updates", 2))))
+    except (TypeError, ValueError):
+        return 2
+
+
 MUTEX_NAME = "Global\\TalkToMe_single_instance"
 QUIT_EVENT_NAME = "Global\\TalkToMe_quit"
 try:
-    APP_VERSION = (DATA_DIR / "VERSION").read_text(encoding="utf-8").strip()
+    APP_VERSION = (RES_DIR / "VERSION").read_text(encoding="utf-8").strip()
 except OSError:
     APP_VERSION = "dev"
 
@@ -114,7 +213,7 @@ except OSError:
 def apply_pending_update() -> None:
     """Installs an update downloaded earlier, before the heavy imports below lock any files.
     Costs one file check when there is none."""
-    if not (DATA_DIR / "update" / ".ready").exists():
+    if not (DATA_DIR / "update" / ".ready").exists() or update_mode() == 0:
         return
     try:
         import updater
@@ -131,7 +230,17 @@ if __name__ == "__main__":
 
 # --------------------------------------------------------------------------- CUDA DLLs
 def add_cuda_dll_dirs() -> None:
-    """pip's nvidia-cublas/cudnn wheels put DLLs in site-packages/nvidia/*/bin."""
+    """pip's nvidia-cublas/cudnn wheels put DLLs in site-packages/nvidia/*/bin. The packaged app has them
+    in a "cuda" folder next to TalkToMe.exe (installed only on computers with an NVIDIA driver)."""
+    if FROZEN:
+        cuda = APP_DIR / "cuda"
+        if cuda.is_dir():
+            try:
+                os.add_dll_directory(str(cuda))
+            except Exception:
+                pass
+            os.environ["PATH"] = str(cuda) + os.pathsep + os.environ.get("PATH", "")
+        return
     try:
         import site
         roots = site.getsitepackages() + [site.getusersitepackages()]
@@ -150,6 +259,30 @@ def add_cuda_dll_dirs() -> None:
 
 
 add_cuda_dll_dirs()
+
+
+def first_run_cpu_setup() -> None:
+    """Packaged app, first start, no NVIDIA GPU: use the small CPU models (what install.ps1's --cpu does)."""
+    if not (FROZEN and CONFIG_IS_NEW and CFG.get("device", "auto") == "auto" and "speed_presets" not in CFG):
+        return
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            return
+    except Exception as e:
+        log.info("No usable NVIDIA GPU (%s).", e)
+    cpu = {"device": "cpu", "model": "small.en", "speed_presets": {"Accurate": "small.en", "Fast": "base.en"}}
+    CFG.update(cpu)
+    try:
+        saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        saved.update(cpu)
+        CONFIG_PATH.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+    except Exception as e:
+        log.warning("Could not save the CPU settings: %s", e)
+    log.info("No NVIDIA GPU: running on the CPU with small.en (Accurate) and base.en (Fast).")
+
+
+first_run_cpu_setup()
 
 import numpy as np  # noqa: E402
 import sounddevice as sd  # noqa: E402
@@ -731,6 +864,51 @@ if isinstance(CFG.get("speed_presets"), dict) and CFG["speed_presets"]:
     SPEED_PRESETS = [(str(k), str(v)) for k, v in CFG["speed_presets"].items()]
 
 
+# Where speech models come from, first match wins:
+# 1. %LOCALAPPDATA%\TalkToMe\models\<name> (packaged app), or models\<name> next to talktome.py
+# 2. the ModelSource policy folder (copied to 1. once, so dictation never waits on the network share)
+# 3. source version: Hugging Face's own cache, downloading there if needed (unchanged behaviour)
+# 4. packaged app: a copy already in Hugging Face's cache (from an earlier source install), else a one-time
+#    download from huggingface.co into 1., unless the ModelDownloads policy is 0.
+MODEL_STATUS = lambda text: None  # noqa: E731  the app points this at the Listening pill
+
+
+def model_path(name: str) -> str:
+    import shutil
+    if os.path.isdir(name):
+        return name
+    local = MODELS_DIR / name
+    if (local / "model.bin").is_file():
+        return str(local)
+    src = POLICY.get("ModelSource")
+    if src and (Path(str(src)) / name / "model.bin").is_file():
+        MODEL_STATUS(f"Copying speech model {name}...")
+        tmp = MODELS_DIR / (name + ".copying")
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(Path(str(src)) / name, tmp)
+        shutil.rmtree(local, ignore_errors=True)
+        tmp.rename(local)
+        log.info("Copied model %s from %s", name, src)
+        return str(local)
+    if not FROZEN:
+        return name
+    from faster_whisper.utils import download_model
+    try:
+        return download_model(name, local_files_only=True)
+    except Exception:
+        pass
+    if POLICY.get("ModelDownloads") == 0:
+        raise RuntimeError(f"speech model {name} isn't installed and downloads are turned off by IT policy")
+    MODEL_STATUS(f"Downloading speech model {name} (one time only)...")
+    log.info("Downloading model %s from huggingface.co into %s", name, local)
+    tmp = MODELS_DIR / (name + ".downloading")
+    download_model(name, output_dir=str(tmp))
+    shutil.rmtree(local, ignore_errors=True)
+    shutil.rmtree(tmp / ".cache", ignore_errors=True)  # huggingface_hub's bookkeeping
+    tmp.rename(local)
+    return str(local)
+
+
 class Transcriber:
     def __init__(self) -> None:
         self.lock = threading.Lock()   # one GPU job at a time
@@ -754,10 +932,11 @@ class Transcriber:
         for dev, ct in tries:
             try:
                 t0 = time.perf_counter()
+                path = model_path(name)
                 try:  # use the cached copy so startup needs no network
-                    model = WhisperModel(name, device=dev, compute_type=ct, local_files_only=True)
+                    model = WhisperModel(path, device=dev, compute_type=ct, local_files_only=True)
                 except Exception:
-                    model = WhisperModel(name, device=dev, compute_type=ct)
+                    model = WhisperModel(path, device=dev, compute_type=ct)
                 # Warm up so the first real dictation is fast.
                 model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language=CFG["language"], beam_size=1)
                 log.info("Loaded %s on %s/%s in %.1fs", name, dev, ct, time.perf_counter() - t0)
@@ -788,10 +967,11 @@ class Transcriber:
         try:
             if getattr(self, "tiny", None) is None:
                 from faster_whisper import WhisperModel
+                path = model_path("tiny.en")
                 try:
-                    self.tiny = WhisperModel("tiny.en", device="cuda", compute_type="int8_float16", local_files_only=True)
+                    self.tiny = WhisperModel(path, device="cuda", compute_type="int8_float16", local_files_only=True)
                 except Exception:
-                    self.tiny = WhisperModel("tiny.en", device="cuda", compute_type="int8_float16")
+                    self.tiny = WhisperModel(path, device="cuda", compute_type="int8_float16")
                 self.tiny_feats = np.zeros((80, 3000), dtype=np.float32)
             while still_holding():
                 self.tiny.encode(self.tiny_feats)
@@ -1471,8 +1651,11 @@ class App:
         self.commit_lock = threading.Lock()  # keeps early parts queued before the final part
         self.overlay = Overlay() if CFG["show_overlay"] else NoOverlay()
         self.overlay.show("Loading speech model...", "#f5a524")
+        global MODEL_STATUS
+        MODEL_STATUS = lambda text: self.overlay.show(text, "#f5a524")  # noqa: E731  (first-run download)
         self.recorder = Recorder()
         self.transcriber = Transcriber()
+        MODEL_STATUS = lambda text: None  # noqa: E731  later loads happen in the background
         self.cleaner = LLMCleaner()
         self.overlay.hide()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -1496,6 +1679,13 @@ class App:
         """Background check: 20 s after start (after the models load), then every 6 hours.
         It only makes a small web request, so it never slows listening or transcription."""
         time.sleep(20)
+        try:
+            import updater
+            updater.cleanup()  # the installer of an update that's now in place
+        except Exception:
+            pass
+        if update_mode() < 2:
+            return  # IT policy: no automatic checks (or none at all)
         at_launch = True
         while True:
             if CFG.get("auto_update", True):
@@ -1509,18 +1699,21 @@ class App:
         try:
             import updater
             repo = CFG.get("update_repo") or updater.REPO
+            source = str(POLICY.get("UpdateSource") or "")
+            if update_mode() == 0:
+                return
             if manual:
                 self._flash("Checking for updates...", "#93c5fd", "\u21BB", 30)
             try:
-                newer = self.update_ready or updater.check(repo)
+                newer = self.update_ready or updater.check(repo, source)
                 if newer and updater.staged_version() != newer:
                     if manual:
                         self._flash(f"Downloading version {newer}...", "#93c5fd", "\u21BB", 120)
-                    newer = updater.download(repo)
+                    newer = updater.download(repo, source)
             except Exception as e:
                 log.warning("Update check failed: %s", e)
                 if manual:
-                    self._flash("Couldn't reach GitHub to check for updates", "#f5a524", "!", 3)
+                    self._flash("Couldn't reach the update server", "#f5a524", "!", 3)
                 return
             if not newer:
                 log.info("Up to date (%s).", APP_VERSION)
@@ -1916,9 +2109,11 @@ class App:
                              lambda icon, item: threading.Thread(target=self._restart_for_update, daemon=True).start(),
                              visible=lambda i: bool(self.update_ready)),
             pystray.MenuItem(f"Check for updates (version {APP_VERSION})", lambda icon, item: threading.Thread(
-                target=self._check_updates, args=(True,), daemon=True).start()),
+                target=self._check_updates, args=(True,), daemon=True).start(), visible=update_mode() > 0),
+            pystray.MenuItem(f"Version {APP_VERSION} (updates managed by IT)", None, enabled=False,
+                             visible=update_mode() == 0),
             pystray.MenuItem("Install updates automatically", lambda icon, item: self._toggle_setting("auto_update"),
-                             checked=lambda i: CFG["auto_update"]),
+                             checked=lambda i: CFG["auto_update"], visible=update_mode() == 2),
             pystray.MenuItem("Quit", quit_app),
         )
         self.icon = pystray.Icon(APP_NAME, self._icon_image(), "Talk To Me (Fast)" if self._is_fast() else "Talk To Me", menu)
@@ -2094,8 +2289,46 @@ def _wait_lock(event, seconds: float) -> bool:
     return False
 
 
+def _stop_other_exes() -> None:
+    """Packaged app: ends other TalkToMe.exe processes of this user with plain Win32 calls (no PowerShell)."""
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    me, exe = os.getpid(), Path(sys.executable).name.lower()
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            if entry.szExeFile.lower() == exe and entry.th32ProcessID != me:
+                h = k32.OpenProcess(0x0001, False, entry.th32ProcessID)  # PROCESS_TERMINATE
+                if h:
+                    k32.TerminateProcess(h, 1)
+                    k32.CloseHandle(h)
+            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snap)
+
+
 def _force_stop_old() -> None:
     """Fallback for a copy that is stuck, or too old to know about the quit event."""
+    if FROZEN:
+        _stop_other_exes()
+        return
     import subprocess
     script = str(Path(__file__).resolve()).replace("'", "''")
     cmd = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" | "
@@ -2142,6 +2375,35 @@ def single_instance() -> None:
                 sys.exit(1)
     kernel32.ResetEvent(event)  # drop our own signal if the old copy never picked it up
     threading.Thread(target=_quit_when_asked, args=(event,), daemon=True).start()
+
+
+def self_test() -> int:
+    """TalkToMe.exe --self-test <audio file> <result file> [model]: checks that the packaged app has
+    everything it needs (used by the build). Transcribes the file on the CPU and writes the text."""
+    out = Path(sys.argv[3])
+    lines = []
+    try:
+        import tkinter, pystray, PIL.Image, read_aloud_scripts, updater  # noqa: F401,E401
+        from faster_whisper import WhisperModel
+        lines.append(f"version={APP_VERSION} data={DATA_DIR} pystray={pystray.Icon.__module__}")
+        lines.append(f"input devices={sum(1 for d in sd.query_devices() if d['max_input_channels'] > 0)}")
+        name = sys.argv[4] if len(sys.argv) > 4 else "tiny.en"
+        t0 = time.perf_counter()
+        model = WhisperModel(model_path(name), device="cpu", compute_type="int8")
+        segs, _ = model.transcribe(sys.argv[2], language="en", beam_size=1)
+        text = " ".join(s.text.strip() for s in segs)
+        lines.append(f"model={name} seconds={time.perf_counter() - t0:.1f}")
+        lines.append("text=" + text)
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return 0 if text.strip() else 2
+    except Exception:
+        import traceback
+        out.write_text("\n".join(lines) + "\n" + traceback.format_exc(), encoding="utf-8")
+        return 1
+
+
+if __name__ == "__main__" and len(sys.argv) > 3 and sys.argv[1] == "--self-test":
+    sys.exit(self_test())
 
 
 if __name__ == "__main__":

@@ -11,3 +11,6 @@ dist/
 words.txt
 fixes.txt
 training/
+models/
+build/
+packaging/version_info.txt

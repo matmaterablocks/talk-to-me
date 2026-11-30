@@ -44,7 +44,11 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1
 - **Your word list** (`words.txt`, tray: My words > Edit word list): names and jargon, one per line. They're given to Whisper as spelling hints. Only the first 500 characters are used (`max_hint_chars`), so put the most important words first. Tested: the list size made no measurable difference to speed.
 - **Auto-fixes** (`fixes.txt`): lines like `Matthew -> Mathew`. After each dictation, those words are swapped (whole words, any capitals, `Matthew's` too). Takes well under a millisecond. Easiest way to add one: tray > **Fix a word...**, select the wrong word in your last dictation, type what it should be, Save. It can also add the right word to your word list.
   - Both files are re-read when you save them (no restart) and are kept through updates and reinstalls.
-- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Fix a word, My words, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
+- **Train on my voice** (tray): collects your own voice clips so Whisper can later be fine-tuned on how you talk. Everything stays in the `training` folder next to the app and never leaves your computer.
+  - **Read sentences aloud...**: hold the hotkey, read the sentence shown, let go. The clip is saved with that sentence as its text, and you see what Whisper heard. Nothing is typed while the window is open. Your word list is worked into the first sentences.
+  - **Save my dictations for training** (off by default): saves each dictation's audio and final text (after auto-fixes, and Fix a word updates it). It's written after the paste, so it adds no wait. Clips under 1 s or over 30 s are skipped.
+  - Aim for 30 to 60 minutes in total; the menu shows how much you have.
+- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Fix a word, My words, Train on my voice, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
 
 ## Settings
 

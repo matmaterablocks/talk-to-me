@@ -80,6 +80,10 @@ DEFAULT_CONFIG = {
     # Train on my voice (tray > Train on my voice). When on, each dictation's audio and final text are saved
     # in the "training" folder next to the app, after the paste, so it adds no wait. Off by default.
     "save_for_training": False,
+    "training_minutes_per_day": 5,   # length of a guided read-aloud session
+    # Once a day, a few seconds after start, the pill reminds you if today's session isn't done. Only after
+    # you've started training, and never once you've reached the goal.
+    "training_reminder": True,
     # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it.
     "auto_update": True,
     "update_repo": "matmaterablocks/talk-to-me",
@@ -390,68 +394,7 @@ LISTS = PersonalLists()
 
 # --------------------------------------------------------------------------- Training audio
 TRAINING_DIR = DATA_DIR / "training"
-READ_PROMPTS = [
-    "Can you send me the latest version of the deck before the meeting tomorrow?",
-    "Let's push the review to Thursday afternoon so everyone has time to read it.",
-    "I think the main issue is that the numbers in the second table don't add up.",
-    "Please add a short summary at the top and move the details to the appendix.",
-    "Thanks for the quick turnaround, this looks really good.",
-    "The new design is cleaner, but the buttons are a little hard to find.",
-    "Can we schedule a fifteen minute call to walk through the open questions?",
-    "I'll follow up with the team and get back to you by the end of the week.",
-    "Our goal for this quarter is to make onboarding faster for new students.",
-    "Could you share the link to the spreadsheet with the updated budget?",
-    "We tested three versions and the second one performed the best.",
-    "I'm out of the office on Monday, so let's plan to catch up on Tuesday.",
-    "Make sure the file names include the date so they sort correctly.",
-    "The prototype is ready for feedback, but a few screens are still rough.",
-    "Let me know if you have any questions or if anything is unclear.",
-    "We should probably double check the requirements with the product team first.",
-    "Here are my notes from today's meeting, along with the action items.",
-    "The deadline moved up by two weeks, so we need to prioritize carefully.",
-    "I like the direction, but the colors feel a little too bright.",
-    "Can you remind me what we decided about the login screen?",
-    "Please review the attached draft and add your comments by Friday.",
-    "We had about forty people sign up in the first two days.",
-    "I'd like to try a different approach and see if it's any faster.",
-    "The bug only happens when you switch tabs while the page is loading.",
-    "Let's keep the first version simple and add features later.",
-    "Number one, finish the survey. Number two, share the results.",
-    "The workshop starts at nine thirty and should wrap up around noon.",
-    "If the update fails, restart the app and try again.",
-    "I'm going to grab lunch, back in about thirty minutes.",
-    "Happy to help with the presentation if you need another set of eyes.",
-    "We need a clear owner for each task, otherwise things will slip.",
-    "The quick brown fox jumps over the lazy dog near the riverbank.",
-    "She sells seashells by the seashore, and the shells she sells are surely seashells.",
-    "Honestly, I wasn't sure it would work, but the results speak for themselves.",
-    "Could you rename the folder and move the old files into the archive?",
-    "Our team is presenting the roadmap to leadership next Wednesday.",
-    "The interview went well and I think she'd be a great fit.",
-    "We're still waiting on approval from legal before we can launch.",
-    "Turn off notifications during the demo so nothing pops up on screen.",
-    "Let's write down the three things we learned and share them with the group.",
-    "I sent the invoice yesterday, so it should arrive in a day or two.",
-    "What time works best for you, morning or afternoon?",
-    "The paint needs another coat, and the edges should be cleaned up.",
-    "I finished the sketch last night and started blocking in the colors.",
-    "Remind me to call the gallery about the submission deadline.",
-    "We moved the standup to ten fifteen because of the all hands meeting.",
-    "Please keep the font size consistent across all of the slides.",
-    "It's a small change, but it makes the whole page easier to read.",
-    "I'll create a ticket in Jira and link it to the epic.",
-    "Can you check whether the Figma file has the latest components?",
-]
-READ_TEMPLATES = [
-    "Can you send the {w} notes to the team before lunch?",
-    "I talked to {w} about it this morning.",
-    "Let's add {w} to the agenda for tomorrow.",
-    "The {w} update is almost ready to share.",
-    "Please double check the spelling of {w} in the document.",
-    "We're still waiting to hear back about {w}.",
-    "I think {w} is the right choice for this project.",
-    "Have you had a chance to look at {w} yet?",
-]
+TRAINING_GOAL_MIN = 30        # enough for a first training run
 
 
 def _norm_words(t: str) -> list[str]:
@@ -472,22 +415,54 @@ def word_errors(ref: str, hyp: str) -> tuple[int, int]:
 
 class TrainingStore:
     """Your voice clips for training: a 16 kHz .wav plus a .json with the text, in training/<kind>/.
-    Nothing here ever leaves your computer."""
+    Nothing here ever leaves your computer. Totals are counted once at start and then kept up to date."""
     MIN_S, MAX_S = 1.0, 30.0   # Whisper trains on clips up to 30 s
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.last_dictation: Path | None = None
-        self.status = "Counting your clips..."
-        self.on_change = None          # the tray sets this to refresh its menu
+        self.counted = False
+        self.total_s = 0.0
+        self.count = 0
+        self.day_s: dict[str, float] = {}   # "2026-11-30" -> seconds recorded that day
+        self.done: set[str] = set()          # sentences already read
+        self.on_change = None                # the tray sets this to refresh its menu
+
+    @property
+    def status(self) -> str:
+        if not self.counted:
+            return "Counting your clips..."
+        return f"Recorded: {self.total_s / 60:.0f} of {TRAINING_GOAL_MIN} min ({self.count} clips)"
+
+    def today_s(self) -> float:
+        return self.day_s.get(time.strftime("%Y-%m-%d"), 0.0)
+
+    def _add(self, meta: dict, sign: int = 1) -> None:
+        secs = float(meta.get("seconds", 0))
+        self.total_s += sign * secs
+        self.count += sign
+        day = str(meta.get("time", ""))[:10]
+        self.day_s[day] = self.day_s.get(day, 0.0) + sign * secs
+        if meta.get("kind") == "reading":
+            (self.done.add if sign > 0 else self.done.discard)(meta.get("text", ""))
 
     def recount(self) -> None:
         with self.lock:
-            clips = self.clips()
-        mins = sum(c.get("seconds", 0) for c in clips) / 60
-        self.status = f"Recorded: {mins:.0f} min in {len(clips)} clip{'' if len(clips) == 1 else 's'} (aim for 30 to 60 min)"
+            self.total_s, self.count, self.day_s, self.done = 0.0, 0, {}, set()
+            for path in TRAINING_DIR.glob("*/*.json"):
+                try:
+                    self._add(json.loads(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    pass
+            self.counted = True
+        self._changed()
+
+    def _changed(self) -> None:
         if self.on_change:
-            self.on_change()
+            try:
+                self.on_change()
+            except Exception:
+                pass
 
     def save(self, audio: np.ndarray, text: str, kind: str, heard: str = "", model: str = "") -> Path | None:
         secs = len(audio) / SAMPLE_RATE
@@ -496,24 +471,26 @@ class TrainingStore:
             return None
         import wave
         folder = TRAINING_DIR / kind
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            stem = folder / (time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}")
-            pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-            with wave.open(str(stem.with_suffix(".wav")), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(SAMPLE_RATE)
-                w.writeframes(pcm)
-            meta = {"text": text, "heard": " ".join(heard.split()), "kind": kind, "model": model,
-                    "seconds": round(secs, 2), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
-            stem.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        except OSError as e:
-            log.warning("Could not save a training clip: %s", e)
-            return None
-        if kind == "dictations":
-            self.last_dictation = stem
-        threading.Thread(target=self.recount, daemon=True).start()
+        meta = {"text": text, "heard": " ".join(heard.split()), "kind": kind, "model": model,
+                "seconds": round(secs, 2), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+        with self.lock:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                stem = folder / (time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}")
+                pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+                with wave.open(str(stem.with_suffix(".wav")), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(SAMPLE_RATE)
+                    w.writeframes(pcm)
+                stem.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+            except OSError as e:
+                log.warning("Could not save a training clip: %s", e)
+                return None
+            self._add(meta)
+            if kind == "dictations":
+                self.last_dictation = stem
+        self._changed()
         return stem
 
     def refix_last(self) -> None:
@@ -533,7 +510,11 @@ class TrainingStore:
                 pass
 
     def drop(self, stem: Path) -> None:
-        with self.lock:   # recount reads these files under the same lock
+        with self.lock:
+            try:
+                self._add(json.loads(stem.with_suffix(".json").read_text(encoding="utf-8")), -1)
+            except (OSError, ValueError):
+                pass
             for ext in (".wav", ".json"):
                 for _ in range(20):   # antivirus or indexing can hold a new file for a moment
                     try:
@@ -541,27 +522,23 @@ class TrainingStore:
                         break
                     except PermissionError:
                         time.sleep(0.05)
-        threading.Thread(target=self.recount, daemon=True).start()
+        self._changed()
 
-    @staticmethod
-    def clips() -> list[dict]:
+    def script(self) -> list[tuple[int, str, str, str]]:
+        """Everything still to read, in order: (set number, set title, tip, sentence)."""
+        from read_aloud_scripts import SETS, WORD_TEMPLATES
         out = []
-        for path in TRAINING_DIR.glob("*/*.json"):
-            try:
-                out.append(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                pass
+        for i, (title, tip, lines) in enumerate(SETS):
+            if not lines and title == "Your words":
+                words = [w for w in LISTS.words if len(w) > 1][:24]
+                lines = [WORD_TEMPLATES[k % len(WORD_TEMPLATES)].format(w=w) for k, w in enumerate(words)]
+            out += [(i, title, tip, s) for s in lines if s not in self.done]
         return out
 
-    def prompts(self) -> list[str]:
-        """Sentences to read: your own words first, then everyday ones, skipping any already recorded."""
-        import random
-        done = {c.get("text", "") for c in self.clips() if c.get("kind") == "reading"}
-        words = [w for w in LISTS.words if len(w) > 1]
-        mine = [READ_TEMPLATES[i % len(READ_TEMPLATES)].format(w=w) for i, w in enumerate(words)]
-        rest = READ_PROMPTS[:]
-        random.shuffle(rest)
-        return [p for p in mine + rest if p not in done]
+    @staticmethod
+    def set_count() -> int:
+        from read_aloud_scripts import SETS
+        return len(SETS)
 
 
 TRAINING = TrainingStore()
@@ -1218,92 +1195,239 @@ class Scratchpad:
 
 
 class ReadAloud:
-    """Tray > Train on my voice > Read sentences aloud: read a sentence with the hotkey held and the clip is
-    saved for training with that sentence as its text. Nothing is pasted while this window is open."""
+    """Tray > Train on my voice > Read aloud: a guided session. Read the sentence shown with the hotkey held;
+    the clip is saved with that sentence as its text. A few minutes a day; every clip is saved as you go,
+    so closing the window is the same as pausing. Nothing is pasted while this window is open."""
+    BG, INK, MUTED, GOOD, WARN = "#ffffff", "#111827", "#6b7280", "#16a34a", "#d97706"
 
     def __init__(self, tk, root, app) -> None:
+        from tkinter import ttk
         self.tk, self.app = tk, app
         self.win = tk.Toplevel(root)
         self.win.withdraw()
-        self.win.title("Talk To Me: read aloud")
+        self.win.title("Talk To Me: teach it your voice")
         self.win.attributes("-topmost", True)
         self.win.resizable(False, False)
+        self.win.configure(bg=self.BG)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
-        f = tk.Frame(self.win, padx=18, pady=12)
-        f.pack(fill="both", expand=True)
-        hk = " + ".join(k.title() for k in app.hotkey)
-        tk.Label(f, text=f"Hold {hk}, read the sentence the way you normally talk, then let go.\n"
-                         "Nothing is typed while this window is open.", fg="#555", justify="left").pack(anchor="w")
-        self.prompt_lbl = tk.Label(f, text="", font=("Segoe UI", 15), wraplength=560, justify="left",
-                                   anchor="w", width=46, height=4)
-        self.prompt_lbl.pack(anchor="w", pady=(10, 6))
-        self.heard_lbl = tk.Label(f, text="", fg="#555", wraplength=560, justify="left", anchor="w")
-        self.heard_lbl.pack(anchor="w", fill="x")
-        self.stats_lbl = tk.Label(f, text="", fg="#16a34a", anchor="w")
-        self.stats_lbl.pack(anchor="w", fill="x", pady=(8, 0))
-        bar = tk.Frame(f)
-        bar.pack(fill="x", pady=(10, 0))
-        tk.Button(bar, text="Close", width=8, command=self.close).pack(side="right")
-        tk.Button(bar, text="Skip", width=8, command=self.next).pack(side="right", padx=6)
-        self.redo_btn = tk.Button(bar, text="Redo last", command=self.redo, state="disabled")
-        self.redo_btn.pack(side="left")
-        tk.Button(bar, text="Open folder", command=App._open_training_folder).pack(side="left", padx=6)
         self.win.bind("<Escape>", lambda e: self.close())
-        self.queue: list[str] = []
-        self.prompt = ""
-        self.history: list[tuple[str, Path]] = []
-        self.session_n, self.session_s = 0, 0.0
+        self.hk = " + ".join(k.title() for k in app.hotkey)
+        self.body = tk.Frame(self.win, bg=self.BG, padx=22, pady=16, width=600)
+        self.body.pack(fill="both", expand=True)
+        self.ttk = ttk
+        self.items: list = []
+        self.item = None
+        self.history: list[tuple[tuple, Path]] = []
+        self.session_s = 0.0
+        self.mode = "intro"
+        self.prompt = ""        # the sentence being read; empty means takes are ignored
 
+    # ---- helpers
+    def _clear(self) -> None:
+        for w in self.body.winfo_children():
+            w.destroy()
+
+    def _label(self, text, size=10, color=None, bold=False, wrap=556, pady=(0, 0)):
+        lbl = self.tk.Label(self.body, text=text, bg=self.BG, fg=color or self.INK, justify="left", anchor="w",
+                            wraplength=wrap, font=("Segoe UI", size, "bold" if bold else "normal"))
+        lbl.pack(anchor="w", fill="x", pady=pady)
+        return lbl
+
+    def _bar(self, label, value, goal):
+        f = self.tk.Frame(self.body, bg=self.BG)
+        f.pack(fill="x", pady=(2, 2))
+        self.tk.Label(f, text=label, bg=self.BG, fg=self.MUTED, width=9, anchor="w").pack(side="left")
+        pb = self.ttk.Progressbar(f, length=360, maximum=max(goal, 0.01), value=min(value, goal))
+        pb.pack(side="left", padx=(0, 8))
+        txt = self.tk.Label(f, text="", bg=self.BG, fg=self.MUTED)
+        txt.pack(side="left")
+        return pb, txt
+
+    def _buttons(self, *specs):
+        bar = self.tk.Frame(self.body, bg=self.BG)
+        bar.pack(fill="x", pady=(14, 0))
+        out = []
+        for text, cmd, side, primary in specs:
+            b = self.tk.Button(bar, text=text, command=cmd, padx=12, pady=3,
+                               font=("Segoe UI", 10, "bold" if primary else "normal"),
+                               default="active" if primary else "normal")
+            b.pack(side=side, padx=(0, 6) if side == "left" else (6, 0))
+            out.append(b)
+        return out
+
+    @staticmethod
+    def _goal_s() -> float:
+        return float(CFG.get("training_minutes_per_day") or 5) * 60
+
+    # ---- screens
     def show(self) -> None:
-        if not self.queue:
-            self.queue = TRAINING.prompts()
-        if not self.prompt:
-            self.next()
-        self._stats()
+        self._intro()
         self.win.deiconify()
         self.win.lift()
         self.app.reader = self
 
     def close(self) -> None:
+        """Closing is pausing: every clip is already saved."""
         self.app.reader = None
+        self.prompt = ""
         self.win.withdraw()
 
-    def next(self) -> None:
-        if not self.queue:
-            self.queue = TRAINING.prompts() or READ_PROMPTS[:]
-        self.prompt = self.queue.pop(0)
-        self.prompt_lbl.configure(text=self.prompt)
+    def _intro(self) -> None:
+        self.mode, self.prompt = "intro", ""
+        self._clear()
+        mins_day = CFG.get("training_minutes_per_day") or 5
+        total_m = TRAINING.total_s / 60
+        if TRAINING.count == 0:
+            self._label("Teach Talk To Me your voice", 15, bold=True)
+            self._label(
+                "You'll read short sentences out loud. Each one is saved with the text you read, so later "
+                "Whisper can be trained on how you actually talk: your accent, your pace, your words. "
+                "It doesn't make dictation any slower.", pady=(8, 0))
+            self._label("How it works", 11, bold=True, pady=(12, 2))
+            for line in (f"1.  Hold {self.hk}, read the sentence on screen, then let go. Nothing gets typed.",
+                         "2.  The next sentence appears. You'll see what Whisper heard, just for interest.",
+                         "3.  Misread one? Press Redo. Don't like one? Press Skip.",
+                         f"4.  About {mins_day} minutes a day is plenty. Close the window any time: "
+                         "everything is saved and you pick up where you left off."):
+                self._label(line, wrap=540)
+            self._label("Tips: use the microphone you normally dictate with, read at your normal pace, and "
+                        "don't worry about sounding perfect. Natural is what we want.", color=self.MUTED, pady=(10, 0))
+            self._label(f"Goal: about {TRAINING_GOAL_MIN} minutes in total, a little each day. Your recordings stay "
+                        "on this computer.", color=self.MUTED, pady=(4, 0))
+            self._buttons(("Start", self._start, "right", True), ("Not now", self.close, "right", False))
+        else:
+            left = self.items_left()
+            self._label("Welcome back", 15, bold=True)
+            done_today = TRAINING.today_s() >= self._goal_s()
+            msg = (f"You've recorded {total_m:.0f} of about {TRAINING_GOAL_MIN} minutes. "
+                   + ("You've already done today's session, but extra is always welcome. " if done_today else
+                      f"Today's session is about {mins_day} minutes. ")
+                   + f"Hold {self.hk}, read, let go.")
+            if total_m >= TRAINING_GOAL_MIN:
+                msg = (f"You've recorded {total_m:.0f} minutes, which is enough for a first training run. "
+                       "More recordings will still help.")
+            self._label(msg, pady=(8, 0))
+            if left:
+                self._label(f"Next up: set {left[0][0] + 1} of {TRAINING.set_count()}, {left[0][1]}.",
+                            color=self.MUTED, pady=(8, 0))
+            self._buttons(("Continue" if left else "All sets done", self._start, "right", True),
+                          ("Close", self.close, "right", False))
+
+    def items_left(self) -> list:
+        return TRAINING.script()
+
+    def _start(self) -> None:
+        self.items = self.items_left()
+        if not self.items:
+            self._finished_all()
+            return
+        self.session_s = 0.0
+        self._reading()
+        self._next()
+
+    def _reading(self) -> None:
+        self.mode = "read"
+        self._clear()
+        self.set_lbl = self._label("", 10, color=self.MUTED, bold=True)
+        self.tip_lbl = self._label("", 9, color=self.MUTED)
+        self.prompt_lbl = self.tk.Label(self.body, text="", bg="#f4f4f5", fg=self.INK, font=("Segoe UI", 15),
+                                        wraplength=530, justify="left", anchor="nw", padx=12, pady=10, height=5)
+        self.prompt_lbl.pack(fill="x", pady=(10, 4))
+        self.hint_lbl = self._label(f"Hold {self.hk} and read it out loud, then let go.", 9, color=self.MUTED)
+        self.heard_lbl = self._label(" ", 9, color=self.MUTED, pady=(4, 8))
+        self.today_bar = self._bar("Today", 0, self._goal_s())
+        self.total_bar = self._bar("Overall", 0, TRAINING_GOAL_MIN * 60)
+        self.redo_btn, _, _ = self._buttons(("Redo last", self.redo, "left", False),
+                                            ("Pause for today", self.close, "right", False),
+                                            ("Skip", self._skip, "right", False))
+        self.redo_btn.configure(state="normal" if self.history else "disabled")
+        self._progress()
+
+    def _next(self) -> None:
+        if not self.items:
+            self._finished_all()
+            return
+        self.item = self.items.pop(0)
+        set_no, title, tip, sentence = self.item
+        self.prompt = sentence
+        self.set_lbl.configure(text=f"Set {set_no + 1} of {TRAINING.set_count()}: {title}")
+        self.tip_lbl.configure(text=tip)
+        self.prompt_lbl.configure(text=sentence)
+
+    def _skip(self) -> None:
+        self.heard_lbl.configure(text="Skipped.", fg=self.MUTED)
+        self._next()
+
+    def _progress(self) -> None:
+        today, total = TRAINING.today_s(), TRAINING.total_s
+        (pb, txt), goal = self.today_bar, self._goal_s()
+        pb.configure(value=min(today, goal))
+        txt.configure(text=f"{today / 60:.1f} of {goal / 60:.0f} min")
+        pb, txt = self.total_bar
+        pb.configure(value=min(total, TRAINING_GOAL_MIN * 60))
+        txt.configure(text=f"{total / 60:.0f} of {TRAINING_GOAL_MIN} min")
 
     def redo(self) -> None:
-        if not self.history:
+        if not self.history or self.mode != "read":
             return
-        prompt, stem = self.history.pop()
+        item, stem = self.history.pop()
         TRAINING.drop(stem)
-        self.session_n -= 1
-        if self.prompt:
-            self.queue.insert(0, self.prompt)
-        self.prompt = prompt
-        self.prompt_lbl.configure(text=prompt)
-        self.heard_lbl.configure(text="Removed the last clip. Read it again.", fg="#555")
+        if self.item:
+            self.items.insert(0, self.item)
+        self.items.insert(0, item)
+        self._next()
+        self.heard_lbl.configure(text="Removed the last clip. Read it again.", fg=self.MUTED)
         self.redo_btn.configure(state="normal" if self.history else "disabled")
-        self._stats()
+        self._progress()
 
     def recorded(self, prompt: str, heard: str, stem: Path | None) -> None:
-        if stem is None:
-            self.heard_lbl.configure(text="Didn't catch that (too short, too long or too quiet). Try again.", fg="#d97706")
+        if self.mode != "read" or prompt != self.prompt:
             return
-        errs, n = word_errors(prompt, heard)
+        if stem is None:
+            self.heard_lbl.configure(text="Didn't catch that (too short, too long or too quiet). Try again.", fg=self.WARN)
+            return
+        errs, _ = word_errors(prompt, heard)
         verdict = "perfect" if errs == 0 else f"{errs} word{'s' if errs != 1 else ''} different"
-        self.heard_lbl.configure(text=f"Whisper heard ({verdict}): {heard}", fg="#16a34a" if errs == 0 else "#d97706")
-        self.history.append((prompt, stem))
-        self.session_n += 1
+        self.heard_lbl.configure(text=f"Saved. Whisper heard ({verdict}): {heard}",
+                                 fg=self.GOOD if errs == 0 else self.WARN)
+        self.history.append((self.item, stem))
+        self.item = None
         self.redo_btn.configure(state="normal")
-        self.next()
-        self._stats()
-        self.win.after(1500, self._stats)  # the total updates once the recount finishes
+        self._progress()
+        goal = self._goal_s()
+        if TRAINING.today_s() >= goal and not getattr(self, "_goal_shown", "") == time.strftime("%Y-%m-%d"):
+            self._goal_shown = time.strftime("%Y-%m-%d")
+            self._goal_reached()
+            return
+        self._next()
 
-    def _stats(self) -> None:
-        self.stats_lbl.configure(text=f"This session: {self.session_n} sentences.   {TRAINING.status}")
+    def _goal_reached(self) -> None:
+        self.mode, self.prompt = "done", ""
+        self._clear()
+        total_m = TRAINING.total_s / 60
+        self._label("That's today's session done", 15, bold=True)
+        msg = f"Nice work. Everything is saved. You're at {total_m:.0f} of about {TRAINING_GOAL_MIN} minutes."
+        if total_m >= TRAINING_GOAL_MIN:
+            msg += " That's enough for a first training run."
+        else:
+            days = math.ceil((TRAINING_GOAL_MIN - total_m) / max(self._goal_s() / 60, 1))
+            msg += f" About {days} more day{'s' if days != 1 else ''} like this and you're there."
+        self._label(msg, pady=(8, 0))
+        self._buttons(("Done for today", self.close, "right", True), ("Keep going", self._keep_going, "right", False))
+
+    def _keep_going(self) -> None:
+        if self.item:
+            self.items.insert(0, self.item)
+        self._reading()
+        self._next()
+
+    def _finished_all(self) -> None:
+        self.mode, self.prompt = "done", ""
+        self._clear()
+        self._label("You've read every set", 15, bold=True)
+        self._label(f"Thank you! You recorded {TRAINING.total_s / 60:.0f} minutes. Turning on "
+                    "\"Save my dictations for training\" keeps adding clips while you work.", pady=(8, 0))
+        self._buttons(("Close", self.close, "right", True))
 
 
 class NoOverlay:
@@ -1361,7 +1485,7 @@ class App:
         keyboard.hook(self._on_key)
         self._tray()
         TRAINING.on_change = self._refresh_tray
-        threading.Thread(target=TRAINING.recount, daemon=True).start()
+        threading.Thread(target=self._training_startup, daemon=True).start()
         threading.Thread(target=self._update_loop, daemon=True).start()
         log.info("Talk To Me %s ready. Hold %s to talk.", APP_VERSION, " + ".join(self.hotkey))
 
@@ -1670,7 +1794,7 @@ class App:
         reader = self.reader
         if reader is not None and not to_scratch:
             # Read aloud: save the clip with the sentence you read, show what Whisper heard, don't paste.
-            heard = LISTS.fix(local_cleanup(raw)) if raw else ""
+            heard = LISTS.fix(raw) if raw else ""
             prompt = reader.prompt
             stem = None
             if audio is not None and heard and prompt:
@@ -1778,9 +1902,11 @@ class App:
                 pystray.MenuItem("Edit auto-fixes", lambda icon, item: os.startfile(FIXES_PATH)))),
             pystray.MenuItem("Train on my voice", pystray.Menu(
                 pystray.MenuItem(lambda i: TRAINING.status, None, enabled=False),
-                pystray.MenuItem("Read sentences aloud...", lambda icon, item: self._open_reader()),
+                pystray.MenuItem("Read aloud (a few minutes a day)...", lambda icon, item: self._open_reader()),
                 pystray.MenuItem("Save my dictations for training", lambda icon, item: self._toggle_setting("save_for_training"),
                                  checked=lambda i: CFG["save_for_training"]),
+                pystray.MenuItem("Daily reminder", lambda icon, item: self._toggle_setting("training_reminder"),
+                                 checked=lambda i: CFG["training_reminder"]),
                 pystray.MenuItem("Open training folder", lambda icon, item: self._open_training_folder()))),
             pystray.MenuItem("Log", open_log),
             pystray.Menu.SEPARATOR,
@@ -1805,6 +1931,25 @@ class App:
         except Exception as e:
             log.warning("Could not save %s: %s", key, e)
         self._refresh_tray()
+
+    def _training_startup(self) -> None:
+        TRAINING.recount()
+        if not CFG["training_reminder"] or not any(c for c in TRAINING.done):
+            return  # never started the read-aloud sessions: no nagging
+        time.sleep(25)  # after the models have loaded
+        stamp, today = TRAINING_DIR / ".last-reminder", time.strftime("%Y-%m-%d")
+        try:
+            if stamp.read_text(encoding="utf-8").strip() == today:
+                return  # once a day, even if the app restarts
+        except OSError:
+            pass
+        if (TRAINING.total_s < TRAINING_GOAL_MIN * 60 and not self.active
+                and TRAINING.today_s() < float(CFG.get("training_minutes_per_day") or 5) * 60):
+            self._flash("Voice training: a few minutes today? Tray > Train on my voice", "#22c55e", "\u2605", 6)
+            try:
+                stamp.write_text(today, encoding="utf-8")
+            except OSError:
+                pass
 
     def _open_reader(self) -> None:
         if not isinstance(self.overlay, Overlay):

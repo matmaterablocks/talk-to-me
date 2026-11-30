@@ -27,7 +27,7 @@ APP_DIR = Path(__file__).resolve().parent
 STAGE = APP_DIR / "update"               # downloaded, not installed yet
 READY = STAGE / ".ready"                 # holds the staged version; written last
 BACKUP = APP_DIR / "previous-version"
-KEEP = {"config.json", "talktome.log", "install.log"}   # never replaced by an update
+KEEP = {"config.json", "words.txt", "fixes.txt", "talktome.log", "install.log"}   # never replaced by an update
 NO_WINDOW = 0x08000000                   # CREATE_NO_WINDOW
 log = logging.getLogger("TalkToMe")
 

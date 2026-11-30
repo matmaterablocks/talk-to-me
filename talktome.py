@@ -44,8 +44,12 @@ DEFAULT_CONFIG = {
     # "auto" -> int8_float16 on GPU (4x faster than float16 on a T1200), int8 on CPU.
     "compute_type": "auto",
     "language": "en",
-    # Words Whisper should spell your way (names, jargon).
+    # Starter words for your personal word list. The list itself lives in words.txt next to the app
+    # (tray: My word list). This is only used to create words.txt the first time.
     "vocabulary": ["Claude", "Anthropic", "GitHub", "Python", "PowerShell"],
+    # Only this many characters of words.txt are sent to Whisper as hints. Very long hint lists didn't slow
+    # transcription in tests, but they made Whisper pay less attention to each word.
+    "max_hint_chars": 500,
     # "paste" (fast, uses clipboard and restores it) or "type" (simulated keystrokes).
     "output_mode": "paste",
     "add_trailing_space": True,
@@ -257,6 +261,126 @@ def local_cleanup(text: str) -> str:
     # Capitalize the start of the text and of each new line.
     t = re.sub(r"(^|\n)([a-z])", lambda m: m.group(1) + m.group(2).upper(), t)
     return t.strip(" ")
+
+
+# --------------------------------------------------------------------------- Your words and fixes
+WORDS_PATH = DATA_DIR / "words.txt"
+FIXES_PATH = DATA_DIR / "fixes.txt"
+WORDS_HEADER = """# Your word list: names and jargon Talk To Me should spell your way.
+# One word or phrase per line. Saved changes apply to your next dictation, no restart needed.
+# The words are given to Whisper as hints (the first few hundred characters are used, so put the most important first).
+"""
+FIXES_HEADER = """# Auto-fixes: words Whisper keeps getting wrong, and what they should be.
+# One per line:   heard as -> should be      e.g.   Matthew -> Mathew
+# Matches whole words, ignoring capitals. Saved changes apply to your next dictation, no restart needed.
+# Tip: tray menu > Fix a word... adds lines here for you.
+"""
+
+
+class PersonalLists:
+    """words.txt (hints for Whisper) and fixes.txt (find and replace after transcription).
+    Both are plain text so they're easy to edit, and are re-read only when the file changes."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self._stamp: dict = {}
+        self.words: list[str] = []
+        self.hint = ""
+        self.fixes: dict[str, str] = {}
+        self._fix_re = None
+        if not WORDS_PATH.exists():
+            self._write(WORDS_PATH, WORDS_HEADER + "\n".join(str(w) for w in CFG.get("vocabulary") or []) + "\n")
+        if not FIXES_PATH.exists():
+            self._write(FIXES_PATH, FIXES_HEADER)
+        self.refresh()
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError as e:
+            log.warning("Could not write %s: %s", path, e)
+
+    @staticmethod
+    def _lines(path: Path) -> list[str]:
+        try:
+            raw = path.read_text(encoding="utf-8-sig")
+        except OSError:
+            return []
+        return [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+    def _changed(self, path: Path) -> bool:
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if self._stamp.get(path) == stamp:
+            return False
+        self._stamp[path] = stamp
+        return True
+
+    def refresh(self) -> None:
+        """Cheap when nothing changed (two stat calls)."""
+        with self.lock:
+            if self._changed(WORDS_PATH):
+                words = list(dict.fromkeys(self._lines(WORDS_PATH)))
+                hint, cap = "", int(CFG.get("max_hint_chars") or 500)
+                for w in words:
+                    nxt = (hint + ", " + w) if hint else w
+                    if len(nxt) > cap:
+                        log.info("Word list is longer than max_hint_chars (%d); later words aren't sent as hints.", cap)
+                        break
+                    hint = nxt
+                self.words, self.hint = words, hint
+                log.info("Word list: %d words, %d hint characters", len(words), len(hint))
+            if self._changed(FIXES_PATH):
+                fixes = {}
+                for ln in self._lines(FIXES_PATH):
+                    heard, sep, right = ln.partition("->")
+                    heard, right = heard.strip(), right.strip()
+                    if sep and heard:
+                        fixes[heard.lower()] = right
+                self.fixes = fixes
+                if fixes:
+                    alts = sorted((re.escape(h).replace(r"\ ", " ").replace(" ", r"\s+") for h in fixes), key=len, reverse=True)
+                    self._fix_re = re.compile(r"(?<![\w'])(?:" + "|".join(alts) + r")(?!\w)(?!'(?!s\b)\w)", re.I)
+                else:
+                    self._fix_re = None
+                log.info("Auto-fixes: %d", len(fixes))
+
+    def fix(self, text: str) -> str:
+        rx = self._fix_re
+        if rx is None or not text:
+            return text
+
+        def swap(m: re.Match) -> str:
+            got = m.group(0)
+            right = self.fixes.get(re.sub(r"\s+", " ", got.lower()), got)
+            # Keep a capital at the start of a sentence. Possessive 's still matches ("Matthew's").
+            if right[:1].islower() and got[:1].isupper():
+                right = right[0].upper() + right[1:]
+            return right
+        return rx.sub(swap, text)
+
+    def add_fix(self, heard: str, right: str, add_word: bool) -> None:
+        heard, right = " ".join(heard.split()), " ".join(right.split())
+        if not heard:
+            return
+        with self.lock:
+            if heard.lower() != right.lower() or heard != right:
+                lines = [ln for ln in FIXES_PATH.read_text(encoding="utf-8-sig").splitlines()
+                         if ln.partition("->")[0].strip().lower() != heard.lower()] if FIXES_PATH.exists() else [FIXES_HEADER.rstrip()]
+                lines.append(f"{heard} -> {right}")
+                self._write(FIXES_PATH, "\n".join(lines) + "\n")
+            if add_word and right and right.lower() not in (w.lower() for w in self.words):
+                cur = WORDS_PATH.read_text(encoding="utf-8-sig") if WORDS_PATH.exists() else WORDS_HEADER
+                self._write(WORDS_PATH, cur.rstrip("\n") + "\n" + right + "\n")
+        self.refresh()
+        log.info("Added fix %r -> %r (word list: %s)", heard, right, add_word)
+
+
+LISTS = PersonalLists()
 
 
 # --------------------------------------------------------------------------- Spoken formatting
@@ -515,7 +639,7 @@ class Transcriber:
             log.warning("GPU keep-awake failed: %s", e)
 
     def transcribe(self, audio: np.ndarray, context: str = "") -> str:
-        prompt = ", ".join(CFG["vocabulary"]) if CFG["vocabulary"] else ""
+        prompt = LISTS.hint
         if context:
             prompt = (prompt + ". " if prompt else "") + context[-200:]
         dur = len(audio) / SAMPLE_RATE
@@ -772,10 +896,96 @@ class Overlay:
     def scratch_show(self) -> None:
         self.call(lambda: self._scratch().show())
 
+    def fix_show(self, last_text: str) -> None:
+        def show():
+            if getattr(self, "fixer", None) is None:
+                self.fixer = FixDialog(self.tk, self.root)
+            self.fixer.show(last_text)
+        self.call(show)
+
     def _scratch(self):
         if getattr(self, "scratch", None) is None:
             self.scratch = Scratchpad(self.tk, self.root)
         return self.scratch
+
+
+class FixDialog:
+    """Tray > Fix a word...: teach Talk To Me a word it keeps getting wrong."""
+
+    def __init__(self, tk, root) -> None:
+        self.tk = tk
+        self.win = tk.Toplevel(root)
+        self.win.withdraw()
+        self.win.title("Talk To Me: fix a word")
+        self.win.attributes("-topmost", True)
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self.win.withdraw)
+        f = tk.Frame(self.win, padx=14, pady=10)
+        f.pack(fill="both", expand=True)
+        tk.Label(f, text="Your last dictation (select the wrong word to fill it in):", fg="#555").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        self.last = tk.Text(f, height=4, width=52, wrap="word", font=("Segoe UI", 10), bg="#f4f4f5", relief="flat",
+                            padx=6, pady=4)
+        self.last.grid(row=1, column=0, columnspan=2, sticky="we", pady=(2, 10))
+        self.last.bind("<ButtonRelease-1>", self._use_selection)
+        self.last.bind("<Key>", lambda e: None if e.state & 4 else "break")  # read-only, Ctrl+C still works
+        self.heard, self.right = tk.StringVar(), tk.StringVar()
+        tk.Label(f, text="Whisper wrote:").grid(row=2, column=0, sticky="w")
+        self.heard_box = tk.Entry(f, textvariable=self.heard, width=36, font=("Segoe UI", 10))
+        self.heard_box.grid(row=2, column=1, sticky="we", pady=2)
+        tk.Label(f, text="It should be:").grid(row=3, column=0, sticky="w")
+        self.right_box = tk.Entry(f, textvariable=self.right, width=36, font=("Segoe UI", 10))
+        self.right_box.grid(row=3, column=1, sticky="we", pady=2)
+        self.add_word = tk.BooleanVar(value=True)
+        tk.Checkbutton(f, text="Also add it to my word list (helps Whisper hear it right)",
+                       variable=self.add_word).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.status = tk.Label(f, text="", fg="#16a34a")
+        self.status.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        bar = tk.Frame(f)
+        bar.grid(row=6, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        tk.Button(bar, text="Save", width=10, command=self.save, default="active").pack(side="right")
+        tk.Button(bar, text="Close", width=8, command=self.win.withdraw).pack(side="right", padx=6)
+        tk.Button(bar, text="Edit fixes", command=lambda: os.startfile(FIXES_PATH)).pack(side="left")
+        tk.Button(bar, text="Edit word list", command=lambda: os.startfile(WORDS_PATH)).pack(side="left", padx=6)
+        self.win.bind("<Return>", lambda e: self.save())
+        self.win.bind("<Escape>", lambda e: self.win.withdraw())
+
+    def show(self, last_text: str) -> None:
+        self.last.delete("1.0", "end")
+        self.last.insert("1.0", last_text.strip() or "(nothing dictated yet)")
+        self.heard.set("")
+        self.right.set("")
+        self.status.configure(text="")
+        self.win.deiconify()
+        self.win.update_idletasks()
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        self.win.geometry(f"+{(sw - self.win.winfo_width()) // 2}+{(sh - self.win.winfo_height()) // 3}")
+        self.win.lift()
+        self.win.focus_force()
+        self.heard_box.focus_set()
+
+    def _use_selection(self, _e=None) -> None:
+        try:
+            sel = self.last.get("sel.first", "sel.last").strip(" ,.;:!?\"'\n")
+        except self.tk.TclError:
+            return
+        if sel:
+            self.heard.set(sel)
+            if not self.right.get():
+                self.right.set(sel)
+            self.right_box.focus_set()
+            self.right_box.select_range(0, "end")
+
+    def save(self) -> None:
+        heard, right = self.heard.get().strip(), self.right.get().strip()
+        if not heard or not right:
+            self.status.configure(text="Fill in both boxes.", fg="#dc2626")
+            return
+        LISTS.add_fix(heard, right, self.add_word.get())
+        self.status.configure(text=f"Saved. \u201c{heard}\u201d will now be typed as \u201c{right}\u201d.", fg="#16a34a")
+        self.heard.set("")
+        self.right.set("")
+        self.heard_box.focus_set()
 
 
 class Scratchpad:
@@ -831,6 +1041,7 @@ class NoOverlay:
     def call(self, fn) -> None: ...
     def scratch_append(self, text: str) -> None: ...
     def scratch_show(self) -> None: ...
+    def fix_show(self, last_text: str) -> None: os.startfile(FIXES_PATH)
     def show_hints(self, *a, **k) -> None: ...
     def hide_hints(self) -> None: ...
     def hide(self) -> None: ...
@@ -868,6 +1079,7 @@ class App:
         threading.Thread(target=self.transcriber.keep_gpu_awake, args=(lambda: False,), daemon=True).start()  # preload
         threading.Thread(target=self._preload_speeds, daemon=True).start()
         self.toggled = False
+        self.last_text = ""
         self.update_ready: str | None = None
         self.update_lock = threading.Lock()
         keyboard.hook(self._on_key)
@@ -974,6 +1186,7 @@ class App:
                 self.committed = 0
                 self.partials[self.session] = []
                 session = self.session
+                threading.Thread(target=LISTS.refresh, daemon=True).start()  # pick up edits to words.txt / fixes.txt
                 threading.Thread(target=self.transcriber.keep_gpu_awake, daemon=True,
                                  args=(lambda: self.active and self.session == session,)).start()
                 if any("windows" in p for p in self.hotkey):
@@ -1162,7 +1375,7 @@ class App:
             return True
         # Near-silence sometimes makes Whisper read back its vocabulary hint.
         words = set(re.findall(r"[a-z']+", raw.lower()))
-        vocab = set(re.findall(r"[a-z']+", " ".join(CFG["vocabulary"]).lower()))
+        vocab = set(re.findall(r"[a-z']+", LISTS.hint.lower()))
         return bool(words) and words <= vocab
 
     def _handle(self, session: int, tail: np.ndarray, total_len: int, t_release: float,
@@ -1176,7 +1389,7 @@ class App:
         if self._is_junk(raw, total_len):
             log.info("Nothing heard / discarded: %r", raw)
             return
-        text = local_cleanup(raw)
+        text = LISTS.fix(local_cleanup(raw))
         if self.cleaner.enabled:
             self.overlay.show("Polishing", "#a855f7")
             text = self.cleaner.clean(text)
@@ -1185,6 +1398,7 @@ class App:
         if not text:
             return
         html = markdown_to_html(text) if CFG["rich_paste"] and CFG["voice_formatting"] else None
+        self.last_text = text
         if to_scratch:
             set_clipboard_text(text.strip("\n "), html)
             self.overlay.scratch_append(text)
@@ -1263,6 +1477,10 @@ class App:
             pystray.MenuItem("Shortcut hints while holding", lambda icon, item: self._toggle_setting("shortcut_hints"),
                              checked=lambda i: CFG["shortcut_hints"]),
             pystray.MenuItem("Scratchpad (hold Ctrl+Win+Alt)", lambda icon, item: self.overlay.scratch_show()),
+            pystray.MenuItem("Fix a word...", lambda icon, item: self.overlay.fix_show(self.last_text)),
+            pystray.MenuItem("My words", pystray.Menu(
+                pystray.MenuItem("Edit word list (names, jargon)", lambda icon, item: os.startfile(WORDS_PATH)),
+                pystray.MenuItem("Edit auto-fixes", lambda icon, item: os.startfile(FIXES_PATH)))),
             pystray.MenuItem("Log", open_log),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda i: f"Restart to update to version {self.update_ready}",

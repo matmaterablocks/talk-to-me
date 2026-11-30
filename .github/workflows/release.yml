@@ -26,7 +26,7 @@ jobs:
         if: steps.v.outputs.exists != '1'
         run: |
           mkdir -p dist/TalkToMe
-          cp talktome.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
+          cp talktome.py read_aloud_scripts.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
              talktome.ico install.ps1 "Install Talk To Me.cmd" "Uninstall Talk To Me.cmd" README.md dist/TalkToMe/
           cd dist && zip -r -X TalkToMe.zip TalkToMe
       - name: Publish the release

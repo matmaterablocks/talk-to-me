@@ -162,6 +162,44 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 # HWND_TOPMOST is -1; without argtypes ctypes passes it as a 32-bit int and the call fails on 64-bit Windows.
 user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
 KEYEVENTF_KEYUP = 0x0002
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+
+
+def active_work_area() -> tuple[int, int, int, int] | None:
+    """Work area (left, top, right, bottom, above the taskbar) of the monitor you're working on: the one with
+    the focused window, else the one with the mouse. A few microseconds; None if Windows won't say."""
+    try:
+        fg, mon = user32.GetForegroundWindow(), None
+        if fg:
+            cls = ctypes.create_unicode_buffer(32)
+            user32.GetClassNameW(fg, cls, 32)
+            if cls.value not in ("Progman", "WorkerW"):  # the desktop spans every monitor, so use the mouse then
+                mon = user32.MonitorFromWindow(fg, 0)  # MONITOR_DEFAULTTONULL
+        if not mon:
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            mon = user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+        if mon and user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+            r = info.rcWork
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
 VK_CONTROL, VK_SHIFT, VK_V, VK_MASK = 0x11, 0x10, 0x56, 0xE8  # 0xE8 is unassigned
 
 
@@ -952,9 +990,9 @@ class HintPanel:
                     r += 1
         self.win.update_idletasks()
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        rect = wintypes.RECT()
-        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA (above the taskbar)
-            right, bottom = rect.right, rect.bottom
+        area = active_work_area()
+        if area:
+            right, bottom = area[2], area[3]
         else:
             right, bottom = self.win.winfo_screenwidth(), self.win.winfo_screenheight() - 48
         x, y = right - w - 16, bottom - h - 16
@@ -1016,10 +1054,16 @@ class Overlay:
                 self.label.configure(text=f"{symbol}  {text}", fg=color)
                 self.win.update_idletasks()
                 w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-                sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-                self.win.geometry(f"+{(sw - w) // 2}+{sh - h - 80}")
+                area = active_work_area()  # the monitor you're working on, not always the primary
+                if area:
+                    left, _, right, bottom = area
+                    x, y = (left + right - w) // 2, bottom - h - 32  # work area already sits above the taskbar
+                else:
+                    sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+                    x, y = (sw - w) // 2, sh - h - 80
+                self.win.geometry(f"+{x}+{y}")
                 user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
-                user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # topmost, no move/size/activate
+                user32.SetWindowPos(self.hwnd, -1, x, y, 0, 0, 0x0001 | 0x0010)  # topmost at x,y, no size/activate
         except queue.Empty:
             pass
         self.root.after(30, self._poll)

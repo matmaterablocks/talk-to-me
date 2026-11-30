@@ -54,18 +54,13 @@ jobs:
 
       - name: Make test audio
         run: |
-          try {
-            Add-Type -AssemblyName System.Speech
-            $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-            $s.SetOutputToWaveFile("$PWD\build\test.wav")
-            $s.Speak("Please send the quarterly report to the whole team before the meeting tomorrow.")
-            $s.Dispose()
-            "report" | Set-Content build\expect.txt
-          } catch {
-            Write-Host "No text-to-speech voice on this machine ($_); using a public sample instead."
-            Invoke-WebRequest https://github.com/SYSTRAN/faster-whisper/raw/master/tests/data/jfk.flac -OutFile build\test.wav
-            "country" | Set-Content build\expect.txt
-          }
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $s.SetOutputToWaveFile("$PWD\build\test.wav", $fmt)
+          $s.Speak("Please send the quarterly report to the whole team before the meeting tomorrow.")
+          $s.Dispose()
+          "report" | Set-Content build\expect.txt
 
       - name: Smoke test TalkToMe.exe (imports, model download, transcription)
         run: |

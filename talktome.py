@@ -2402,7 +2402,16 @@ def self_test() -> int:
         name = sys.argv[4] if len(sys.argv) > 4 else "tiny.en"
         t0 = time.perf_counter()
         model = WhisperModel(model_path(name), device="cpu", compute_type="int8")
-        segs, _ = model.transcribe(sys.argv[2], language="en", beam_size=1)
+        import wave  # the app itself never decodes files; read the WAV here so PyAV's version doesn't matter
+        with wave.open(sys.argv[2], "rb") as w:
+            rate, width, chans = w.getframerate(), w.getsampwidth(), w.getnchannels()
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16 if width == 2 else np.uint8)
+        audio = (pcm.astype(np.float32) / 32768.0 if width == 2 else (pcm.astype(np.float32) - 128) / 128.0)
+        audio = audio.reshape(-1, chans).mean(axis=1)
+        if rate != SAMPLE_RATE:
+            n = int(len(audio) * SAMPLE_RATE / rate)
+            audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio).astype(np.float32)
+        segs, _ = model.transcribe(audio, language="en", beam_size=1)
         text = " ".join(s.text.strip() for s in segs)
         lines.append(f"model={name} seconds={time.perf_counter() - t0:.1f}")
         lines.append("text=" + text)

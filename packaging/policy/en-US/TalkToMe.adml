@@ -25,6 +25,8 @@ An all-users install (in Program Files) never updates itself, whatever this sett
       <string id="ModelSource_Help">A folder / UNC path holding one folder per speech model (for example \\fileserver\software\TalkToMe\models\large-v3-turbo\model.bin). On first use, a model is copied from here to %LOCALAPPDATA%\TalkToMe\models, so dictation never reads from the network.</string>
       <string id="CloudCleanup">Block the optional Claude text cleanup</string>
       <string id="CloudCleanup_Help">Talk To Me can optionally send the transcribed text (never audio) to Anthropic's Claude API to fix punctuation and mis-heard words. It is off by default and needs the user's own API key. When this policy is enabled, it can't be turned on.</string>
+      <string id="LogText">Keep dictated words out of the log</string>
+      <string id="LogText_Help">When enabled, talktome.log only records timings and the length of each dictation, never the words. (This is already the default for the installed app; the policy stops users turning it back on.)</string>
     </stringTable>
     <presentationTable>
       <presentation id="Updates"><dropdownList refId="Updates" defaultItem="2">Updates:</dropdownList></presentation>

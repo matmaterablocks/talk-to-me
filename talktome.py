@@ -20,6 +20,7 @@ from pathlib import Path
 
 APP_NAME = "TalkToMe"
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 # Two ways to run:
 # - From source (install.ps1, a venv): config, logs and lists live next to talktome.py, as before.
 # - Packaged (TalkToMe.exe from TalkToMe-Setup.exe): the program is in its install folder, and each user's
@@ -92,6 +93,9 @@ DEFAULT_CONFIG = {
     # Once a day, a few seconds after start, the pill reminds you if today's session isn't done. Only after
     # you've started training, and never once you've reached the goal.
     "training_reminder": True,
+    # Write what you dictated into talktome.log (handy for fixing mis-hearings). The packaged app leaves it
+    # out by default, so the log only has timings; IT can lock it off with the LogText policy.
+    "log_dictated_text": not FROZEN,
     # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it.
     "auto_update": True,
     "update_repo": "matmaterablocks/talk-to-me",
@@ -148,6 +152,7 @@ CFG = load_config()
 #   ModelDownloads  DWORD  0 = never download speech models from huggingface.co
 #   ModelSource     string folder/UNC path with model folders (e.g. \\server\share\TalkToMe\models\small.en)
 #   CloudCleanup    DWORD  0 = the optional Claude text cleanup can't be turned on
+#   LogText         DWORD  0 = never write dictated words into talktome.log (timings only)
 def read_policies() -> dict:
     out: dict = {}
     try:
@@ -176,6 +181,13 @@ if POLICY:
     log.info("IT policy in effect: %s", ", ".join(f"{k}={v}" for k, v in sorted(POLICY.items())))
 if POLICY.get("CloudCleanup") == 0:
     CFG["llm_cleanup"] = False
+if POLICY.get("LogText") == 0:
+    CFG["log_dictated_text"] = False
+
+
+def said(text: str) -> str:
+    """Dictated text as it goes into the log: the words, or only their length if logging them is off."""
+    return repr(text) if CFG.get("log_dictated_text") else f"<{len(text)} characters>"
 
 
 _UPDATE_MODE: list = []
@@ -1997,7 +2009,7 @@ class App:
             self.overlay.call(lambda: reader.recorded(prompt, heard, stem))
             return
         if self._is_junk(raw, total_len):
-            log.info("Nothing heard / discarded: %r", raw)
+            log.info("Nothing heard / discarded: %s", said(raw))
             return
         text = LISTS.fix(local_cleanup(raw))
         if self.cleaner.enabled:
@@ -2016,14 +2028,14 @@ class App:
         if to_scratch:
             set_clipboard_text(text.strip("\n "), html)
             self.overlay.scratch_append(text)
-            log.info("%.1fs audio -> scratchpad, %.2fs after release: %r",
-                     total_len / SAMPLE_RATE, time.perf_counter() - t_release, text)
+            log.info("%.1fs audio -> scratchpad, %.2fs after release: %s",
+                     total_len / SAMPLE_RATE, time.perf_counter() - t_release, said(text))
             return
         if CFG["add_trailing_space"] and not text.endswith(("\n", " ")):
             text += " "
-        log.info("%.1fs audio (%s, %d early parts) -> text %.2fs after release, %.2fs total: %r",
+        log.info("%.1fs audio (%s, %d early parts) -> text %.2fs after release, %.2fs total: %s",
                  total_len / SAMPLE_RATE, self.transcriber.name, early,
-                 t1 - t_release, time.perf_counter() - t_release, text)
+                 t1 - t_release, time.perf_counter() - t_release, said(text))
         self._wait_for_release()
         self._output(text, html)
 

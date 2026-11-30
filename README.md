@@ -4,6 +4,12 @@ Push-to-talk dictation for Windows. Hold **Ctrl + Win**, speak, release: the tex
 
 ## Install
 
+**Installer (recommended):** download [TalkToMe-Setup.exe](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Setup.exe) and run it. It's a normal Windows installer: no admin rights, no Python, no PowerShell. It installs into `%LOCALAPPDATA%\Programs\TalkToMe`, keeps your settings, word lists and speech models in `%LOCALAPPDATA%\TalkToMe`, and appears in Settings > Apps for uninstalling. The first start downloads the speech models (up to 2 GB, once). If you used the older script install, your settings, lists and training clips are copied over on first start, and the speech models it already downloaded are reused. Until the installer is code-signed, Windows may show "Windows protected your PC": click **More info** > **Run anyway**.
+
+For company IT (what it touches, network use, Group Policy settings, silent and offline installs): see [docs/IT-DEPLOYMENT.md](docs/IT-DEPLOYMENT.md).
+
+**Script install (for development):**
+
 1. Download [TalkToMe.zip](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe.zip), right-click it and choose **Extract All** (running it from inside the zip won't work).
 2. Open the extracted folder and double-click **Install Talk To Me**. If Windows shows a blue "Windows protected your PC" box, click **More info** > **Run anyway**.
 3. Wait for "All done". The first install downloads about 1 to 3 GB and takes a few minutes.
@@ -28,7 +34,9 @@ Talk To Me updates itself from this GitHub repo. About 20 seconds after it start
 - Tray: **Check for updates** checks right away and installs if there's something new. **Install updates automatically** turns the background checks off.
 - Your config.json and logs are kept. The replaced files are kept in `%USERPROFILE%\TalkToMe\previous-version`, and if an update fails, the old version is put back automatically (details in talktome.log).
 
-Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1) and push to main. The Release workflow tags `v1.0.1` and publishes TalkToMe.zip, using the commit message as the release notes. Pushes that don't touch VERSION don't reach anyone.
+The installed app (TalkToMe-Setup.exe) updates the same way, but by downloading `TalkToMe-Update.exe`, checking its SHA-256 and running it silently. IT can turn updates off or point them at an internal server (see docs/IT-DEPLOYMENT.md).
+
+Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1) and push to main. The Release workflow builds and tests the Windows installers (about 30 to 60 minutes), tags `v1.0.1`, and publishes TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt and TalkToMe.zip, using the commit message as the release notes. Pushes that don't touch VERSION don't reach anyone.
 
 ## Use
 

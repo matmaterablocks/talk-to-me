@@ -54,5 +54,12 @@
       <enabledValue><decimal value="0" /></enabledValue>
       <disabledValue><decimal value="1" /></disabledValue>
     </policy>
+    <policy name="LogText" class="Both" displayName="$(string.LogText)" explainText="$(string.LogText_Help)"
+            key="SOFTWARE\Policies\TalkToMe" valueName="LogText">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue><decimal value="0" /></enabledValue>
+      <disabledValue><decimal value="1" /></disabledValue>
+    </policy>
   </policies>
 </policyDefinitions>

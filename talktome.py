@@ -973,6 +973,8 @@ class Overlay:
         import tkinter as tk
         self.tk = tk
         self.root = tk.Tk()
+        # Button clicks that fail would otherwise vanish (pythonw has no console): put them in the log.
+        self.root.report_callback_exception = lambda *exc: log.error("Window action failed", exc_info=exc)
         self.root.withdraw()
         self.q: queue.Queue = queue.Queue()
         self.win = tk.Toplevel(self.root)

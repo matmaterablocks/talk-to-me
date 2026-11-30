@@ -54,7 +54,7 @@ function Find-Python {
 Write-Host "Installing Talk To Me into $dest"
 
 # 1. Files ---------------------------------------------------------------------------------------
-$files = "talktome.py", "updater.py", "VERSION", "requirements.txt", "requirements-gpu.txt", "download_model.py", "talktome.ico"
+$files = "talktome.py", "read_aloud_scripts.py", "updater.py", "VERSION", "requirements.txt", "requirements-gpu.txt", "download_model.py", "talktome.ico"
 foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $src $f))) {
         Fail "$f is missing. Extract the whole zip first (right-click it > Extract All), then double-click Install Talk To Me in the extracted folder."

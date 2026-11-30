@@ -28,7 +28,7 @@ Talk To Me updates itself from this GitHub repo. About 20 seconds after it start
 - Tray: **Check for updates** checks right away and installs if there's something new. **Install updates automatically** turns the background checks off.
 - Your config.json and logs are kept. The replaced files are kept in `%USERPROFILE%\TalkToMe\previous-version`, and if an update fails, the old version is put back automatically (details in talktome.log).
 
-Publishing an update (for the maintainer): bump `VERSION`, commit, then push a matching tag, e.g. `git tag -a v1.0.1 -m "What changed" && git push origin main v1.0.1`. The Release workflow checks that the tag matches VERSION and publishes TalkToMe.zip.
+Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1) and push to main. The Release workflow tags `v1.0.1` and publishes TalkToMe.zip, using the commit message as the release notes. Pushes that don't touch VERSION don't reach anyone.
 
 ## Use
 

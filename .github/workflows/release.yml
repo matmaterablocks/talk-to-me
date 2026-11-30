@@ -1,9 +1,12 @@
-# Push a tag like v1.0.1 (matching the VERSION file) and this publishes a release with
-# TalkToMe.zip and VERSION attached. Installed copies check that VERSION and update themselves.
+# Publishing an update: change the VERSION file (e.g. 1.0.0 -> 1.0.1) and push to main.
+# This workflow then tags v<VERSION> and publishes a release with TalkToMe.zip and VERSION attached.
+# Installed copies check that VERSION file and update themselves.
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,20 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches VERSION
+      - name: Read VERSION
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           v="$(tr -d '[:space:]' < VERSION)"
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match VERSION $v"; exit 1; }
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
       - name: Build TalkToMe.zip
+        if: steps.v.outputs.exists != '1'
         run: |
           mkdir -p dist/TalkToMe
           cp talktome.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
              talktome.ico install.ps1 "Install Talk To Me.cmd" "Uninstall Talk To Me.cmd" README.md dist/TalkToMe/
           cd dist && zip -r -X TalkToMe.zip TalkToMe
       - name: Publish the release
+        if: steps.v.outputs.exists != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"
-          gh release create "$GITHUB_REF_NAME" dist/TalkToMe.zip VERSION \
-            --title "Talk To Me $GITHUB_REF_NAME" --notes "${notes:-Talk To Me $GITHUB_REF_NAME}"
+          gh release create "${{ steps.v.outputs.tag }}" dist/TalkToMe.zip VERSION --target "$GITHUB_SHA" \
+            --title "Talk To Me ${{ steps.v.outputs.tag }}" --notes "$(git log -1 --format=%B)"

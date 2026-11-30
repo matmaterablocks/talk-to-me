@@ -482,7 +482,8 @@ class TrainingStore:
         self.on_change = None          # the tray sets this to refresh its menu
 
     def recount(self) -> None:
-        clips = self.clips()
+        with self.lock:
+            clips = self.clips()
         mins = sum(c.get("seconds", 0) for c in clips) / 60
         self.status = f"Recorded: {mins:.0f} min in {len(clips)} clip{'' if len(clips) == 1 else 's'} (aim for 30 to 60 min)"
         if self.on_change:
@@ -532,8 +533,14 @@ class TrainingStore:
                 pass
 
     def drop(self, stem: Path) -> None:
-        for ext in (".wav", ".json"):
-            stem.with_suffix(ext).unlink(missing_ok=True)
+        with self.lock:   # recount reads these files under the same lock
+            for ext in (".wav", ".json"):
+                for _ in range(20):   # antivirus or indexing can hold a new file for a moment
+                    try:
+                        stem.with_suffix(ext).unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        time.sleep(0.05)
         threading.Thread(target=self.recount, daemon=True).start()
 
     @staticmethod

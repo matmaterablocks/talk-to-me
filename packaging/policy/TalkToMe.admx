@@ -32,8 +32,8 @@
         <text id="UpdateSource" valueName="UpdateSource" required="true" />
       </elements>
     </policy>
-    <policy name="ModelDownloads" class="Both" displayName="$(string.ModelDownloads)" explainText="$(string.ModelDownloads_Help)"
-            key="SOFTWARE\Policies\TalkToMe" valueName="ModelDownloads">
+    <policy name="Downloads" class="Both" displayName="$(string.Downloads)" explainText="$(string.Downloads_Help)"
+            key="SOFTWARE\Policies\TalkToMe" valueName="Downloads">
       <parentCategory ref="TalkToMe" />
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <enabledValue><decimal value="0" /></enabledValue>
@@ -45,6 +45,14 @@
       <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <elements>
         <text id="ModelSource" valueName="ModelSource" required="true" />
+      </elements>
+    </policy>
+    <policy name="GpuSource" class="Both" displayName="$(string.GpuSource)" explainText="$(string.GpuSource_Help)"
+            presentation="$(presentation.GpuSource)" key="SOFTWARE\Policies\TalkToMe">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="GpuSource" valueName="GpuSource" required="true" />
       </elements>
     </policy>
     <policy name="CloudCleanup" class="Both" displayName="$(string.CloudCleanup)" explainText="$(string.CloudCleanup_Help)"

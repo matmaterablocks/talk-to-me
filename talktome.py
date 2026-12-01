@@ -149,8 +149,12 @@ CFG = load_config()
 #                          updates, 2 = automatic (default)
 #   UpdateSource    string where updates come from instead of GitHub: an https:// URL or a folder/UNC path
 #                          holding VERSION, SHA256SUMS.txt and TalkToMe-Update.exe
-#   ModelDownloads  DWORD  0 = never download speech models from huggingface.co
+#   Downloads       DWORD  0 = never download speech models or NVIDIA GPU libraries (the older name
+#                          ModelDownloads = 0 does the same). Allowed downloads are pinned and hash-checked:
+#                          see components.py and packaging/components.json.
 #   ModelSource     string folder/UNC path with model folders (e.g. \\server\share\TalkToMe\models\small.en)
+#   GpuSource       string folder/UNC path with the NVIDIA GPU libraries (the "cuda" folder made by
+#                          TalkToMe.exe --prepare-offline), copied in instead of downloading them
 #   CloudCleanup    DWORD  0 = the optional Claude text cleanup can't be turned on
 #   LogText         DWORD  0 = never write dictated words into talktome.log (timings only)
 def read_policies() -> dict:
@@ -185,6 +189,11 @@ if POLICY.get("LogText") == 0:
     CFG["log_dictated_text"] = False
 
 
+def downloads_allowed() -> bool:
+    """IT policy: may the packaged app download speech models and GPU libraries (pinned, hash-checked)?"""
+    return POLICY.get("Downloads") != 0 and POLICY.get("ModelDownloads") != 0
+
+
 def said(text: str) -> str:
     """Dictated text as it goes into the log: the words, or only their length if logging them is off."""
     return repr(text) if CFG.get("log_dictated_text") else f"<{len(text)} characters>"
@@ -200,14 +209,20 @@ def update_mode() -> int:
     return _UPDATE_MODE[0]
 
 
+def app_dir_writable() -> bool:
+    """False for an all-users install in Program Files."""
+    try:
+        probe = APP_DIR / ".write-test"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def _update_mode() -> int:
-    if FROZEN:
-        try:  # an all-users install in Program Files is updated by IT, not by the app
-            probe = APP_DIR / ".write-test"
-            probe.write_bytes(b"")
-            probe.unlink()
-        except OSError:
-            return 0
+    if FROZEN and not app_dir_writable():
+        return 0  # an all-users install in Program Files is updated by IT, not by the app
     try:
         return max(0, min(2, int(POLICY.get("Updates", 2))))
     except (TypeError, ValueError):
@@ -241,17 +256,25 @@ if __name__ == "__main__":
 
 
 # --------------------------------------------------------------------------- CUDA DLLs
+# Packaged app: the NVIDIA GPU libraries live in a "cuda" folder next to TalkToMe.exe (put there by the full
+# installer, from a "cuda" folder next to the installer, or downloaded on first start), or, for an all-users
+# install that can't write to Program Files, in %LOCALAPPDATA%\TalkToMe\cuda.
+CUDA_DIRS = [APP_DIR / "cuda", DATA_DIR / "cuda"]
+
+
 def add_cuda_dll_dirs() -> None:
     """pip's nvidia-cublas/cudnn wheels put DLLs in site-packages/nvidia/*/bin. The packaged app has them
-    in a "cuda" folder next to TalkToMe.exe (installed only on computers with an NVIDIA driver)."""
+    in a "cuda" folder (see CUDA_DIRS)."""
     if FROZEN:
-        cuda = APP_DIR / "cuda"
-        if cuda.is_dir():
+        for cuda in CUDA_DIRS:
+            if not cuda.is_dir():
+                continue
             try:
                 os.add_dll_directory(str(cuda))
             except Exception:
                 pass
             os.environ["PATH"] = str(cuda) + os.pathsep + os.environ.get("PATH", "")
+            break
         return
     try:
         import site
@@ -295,6 +318,46 @@ def first_run_cpu_setup() -> None:
 
 
 first_run_cpu_setup()
+
+
+def ensure_gpu_libraries(status) -> bool:
+    """Packaged app on a computer with an NVIDIA GPU but no GPU libraries yet (the small installer leaves
+    them out): copies them from the GpuSource policy folder or downloads NVIDIA's pinned packages, checks
+    every file's SHA-256, and restarts the app to use them. Returns False if the app has to run on the
+    CPU this time (no GPU libraries and no way to get them). Costs a few file lookups when they're there."""
+    if not FROZEN or CFG.get("device") == "cpu":
+        return True
+    try:
+        import components
+        if any(components.gpu_ready(d) for d in CUDA_DIRS):
+            return True
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() == 0:
+            return True  # no NVIDIA GPU (first_run_cpu_setup chose CPU models)
+    except Exception as e:
+        log.warning("Could not check the GPU libraries: %s", e)
+        return True
+    dest = CUDA_DIRS[0] if app_dir_writable() else CUDA_DIRS[1]
+    try:
+        components.install_gpu(dest, source=str(POLICY.get("GpuSource") or ""),
+                               allow_download=downloads_allowed(), status=status)
+    except Exception as e:
+        log.warning("NVIDIA GPU found but its libraries aren't available (%s). Running on the CPU this time.", e)
+        return False
+    log.info("GPU libraries installed; restarting to use them.")
+    import updater
+    updater.relaunch()
+    os._exit(0)
+
+
+def use_cpu_this_session() -> None:
+    """GPU libraries missing: run on the CPU with the small models until they're installed."""
+    global SPEED_PRESETS
+    CFG["device"] = "cpu"
+    if "speed_presets" not in CFG:
+        SPEED_PRESETS = [("Accurate", "small.en"), ("Fast", "base.en")]
+        if CFG["model"] not in [m for _, m in SPEED_PRESETS]:
+            CFG["model"] = "small.en"
 
 import numpy as np  # noqa: E402
 import sounddevice as sd  # noqa: E402
@@ -881,7 +944,8 @@ if isinstance(CFG.get("speed_presets"), dict) and CFG["speed_presets"]:
 # 2. the ModelSource policy folder (copied to 1. once, so dictation never waits on the network share)
 # 3. source version: Hugging Face's own cache, downloading there if needed (unchanged behaviour)
 # 4. packaged app: a copy already in Hugging Face's cache (from an earlier source install), else a one-time
-#    download from huggingface.co into 1., unless the ModelDownloads policy is 0.
+#    download into 1. of the exact files pinned in components.json (fixed huggingface.co commit, every
+#    file SHA-256 checked), unless IT's Downloads policy is 0. Models not on that list aren't downloaded.
 MODEL_STATUS = lambda text: None  # noqa: E731  the app points this at the Listening pill
 
 
@@ -898,6 +962,11 @@ def model_path(name: str) -> str:
         tmp = MODELS_DIR / (name + ".copying")
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.copytree(Path(str(src)) / name, tmp)
+        if FROZEN:
+            import components
+            if components.is_pinned_model(name) and not components.verify_model(tmp, name):
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise RuntimeError(f"speech model {name} in {src} doesn't match the approved version")
         shutil.rmtree(local, ignore_errors=True)
         tmp.rename(local)
         log.info("Copied model %s from %s", name, src)
@@ -909,15 +978,11 @@ def model_path(name: str) -> str:
         return download_model(name, local_files_only=True)
     except Exception:
         pass
-    if POLICY.get("ModelDownloads") == 0:
+    if not downloads_allowed():
         raise RuntimeError(f"speech model {name} isn't installed and downloads are turned off by IT policy")
+    import components
     MODEL_STATUS(f"Downloading speech model {name} (one time only)...")
-    log.info("Downloading model %s from huggingface.co into %s", name, local)
-    tmp = MODELS_DIR / (name + ".downloading")
-    download_model(name, output_dir=str(tmp))
-    shutil.rmtree(local, ignore_errors=True)
-    shutil.rmtree(tmp / ".cache", ignore_errors=True)  # huggingface_hub's bookkeeping
-    tmp.rename(local)
+    components.download_model(name, local, status=MODEL_STATUS)
     return str(local)
 
 
@@ -1666,6 +1731,8 @@ class App:
         global MODEL_STATUS
         MODEL_STATUS = lambda text: self.overlay.show(text, "#f5a524")  # noqa: E731  (first-run download)
         self.recorder = Recorder()
+        if not ensure_gpu_libraries(MODEL_STATUS):
+            use_cpu_this_session()
         self.transcriber = Transcriber()
         MODEL_STATUS = lambda text: None  # noqa: E731  later loads happen in the background
         self.cleaner = LLMCleaner()
@@ -2425,6 +2492,18 @@ def self_test() -> int:
 
 if __name__ == "__main__" and len(sys.argv) > 3 and sys.argv[1] == "--self-test":
     sys.exit(self_test())
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--prepare-offline":
+    # IT: TalkToMe.exe --prepare-offline <folder> downloads and verifies the GPU libraries and speech
+    # models into <folder>\cuda and <folder>\models for offline installs (see docs/IT-DEPLOYMENT.md).
+    import components
+    try:
+        sys.exit(components.main(sys.argv[2:]))
+    except SystemExit:
+        raise
+    except Exception:
+        log.exception("--prepare-offline failed")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

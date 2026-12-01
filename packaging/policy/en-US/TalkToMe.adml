@@ -19,10 +19,18 @@ An all-users install (in Program Files) never updates itself, whatever this sett
       <string id="Updates_Auto">Automatic</string>
       <string id="UpdateSource">Update source</string>
       <string id="UpdateSource_Help">Where Talk To Me gets updates instead of GitHub: an https:// address or a folder / UNC path (for example \\fileserver\software\TalkToMe) that holds VERSION, SHA256SUMS.txt and TalkToMe-Update.exe from a release. The installer is only run if its SHA-256 matches SHA256SUMS.txt.</string>
-      <string id="ModelDownloads">Block speech model downloads</string>
-      <string id="ModelDownloads_Help">When enabled, Talk To Me never downloads speech models from huggingface.co. Models must then come from "Speech model source", from a "models" folder placed next to TalkToMe-Setup.exe at install time, or be copied into %LOCALAPPDATA%\TalkToMe\models.</string>
+      <string id="Downloads">Block downloads of speech models and GPU libraries</string>
+      <string id="Downloads_Help">When enabled, Talk To Me never downloads anything on first start: no speech models (from huggingface.co) and no NVIDIA GPU libraries (from NVIDIA's packages on files.pythonhosted.org).
+
+When downloads are allowed, the app only fetches the exact files listed in the components.json built into it (one pinned version of each), over HTTPS, and deletes any file whose SHA-256 doesn't match.
+
+With downloads blocked, supply the files instead: use TalkToMe-Setup-Full.exe (includes the GPU libraries), or put "cuda" and "models" folders made by "TalkToMe.exe --prepare-offline" next to the installer, or set "Speech model source" and "GPU library source". Without GPU libraries, the app runs on the CPU with smaller models.
+
+(The older registry value ModelDownloads = 0 is still honoured.)</string>
       <string id="ModelSource">Speech model source</string>
       <string id="ModelSource_Help">A folder / UNC path holding one folder per speech model (for example \\fileserver\software\TalkToMe\models\large-v3-turbo\model.bin). On first use, a model is copied from here to %LOCALAPPDATA%\TalkToMe\models, so dictation never reads from the network.</string>
+      <string id="GpuSource">GPU library source</string>
+      <string id="GpuSource_Help">A folder / UNC path holding the NVIDIA GPU libraries (the "cuda" folder made by "TalkToMe.exe --prepare-offline", for example \\fileserver\software\TalkToMe\cuda). On an NVIDIA computer without them, the app copies them from here instead of downloading them, and checks each file's SHA-256 against its built-in list.</string>
       <string id="CloudCleanup">Block the optional Claude text cleanup</string>
       <string id="CloudCleanup_Help">Talk To Me can optionally send the transcribed text (never audio) to Anthropic's Claude API to fix punctuation and mis-heard words. It is off by default and needs the user's own API key. When this policy is enabled, it can't be turned on.</string>
       <string id="LogText">Keep dictated words out of the log</string>
@@ -32,6 +40,7 @@ An all-users install (in Program Files) never updates itself, whatever this sett
       <presentation id="Updates"><dropdownList refId="Updates" defaultItem="2">Updates:</dropdownList></presentation>
       <presentation id="UpdateSource"><textBox refId="UpdateSource"><label>Update source:</label></textBox></presentation>
       <presentation id="ModelSource"><textBox refId="ModelSource"><label>Model folder:</label></textBox></presentation>
+      <presentation id="GpuSource"><textBox refId="GpuSource"><label>GPU library folder:</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

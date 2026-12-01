@@ -1,6 +1,7 @@
 # Publishing an update: change the VERSION file (e.g. 1.0.0 -> 1.0.1) and push to main.
 # This workflow then tags v<VERSION> and publishes a release with:
-#   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the packaged app; built by build-windows.yml)
+#   TalkToMe-Setup.exe, TalkToMe-Setup-Full.exe, TalkToMe-Update.exe, SHA256SUMS.txt
+#                                                            (the packaged app; built by build-windows.yml)
 #   TalkToMe.zip                                             (the source version, for script installs)
 #   VERSION                                                  (what installed copies check for updates)
 name: Release
@@ -53,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # VERSION goes last: installed copies look for it, so it only appears once everything else is there.
-          gh release create "${{ needs.check.outputs.tag }}" dist/TalkToMe-Setup.exe dist/TalkToMe-Update.exe \
+          gh release create "${{ needs.check.outputs.tag }}" dist/TalkToMe-Setup.exe dist/TalkToMe-Setup-Full.exe dist/TalkToMe-Update.exe \
             dist/SHA256SUMS.txt dist/TalkToMe.zip --target "$GITHUB_SHA" \
             --title "Talk To Me ${{ needs.check.outputs.tag }}" --notes "$(git log -1 --format=%B)"
           gh release upload "${{ needs.check.outputs.tag }}" VERSION

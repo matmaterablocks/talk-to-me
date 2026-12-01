@@ -1,6 +1,10 @@
 ; Talk To Me installer (Inno Setup 6). Built by .github/workflows/build-windows.yml:
-;   iscc /DAppVersion=1.0.5 packaging\installer.iss            -> dist\TalkToMe-Setup.exe  (full, with GPU libraries)
-;   iscc /DAppVersion=1.0.5 /DNoCuda packaging\installer.iss   -> dist\TalkToMe-Update.exe (used by the app's updater)
+;   iscc /DAppVersion=1.0.6 packaging\installer.iss          -> dist\TalkToMe-Setup.exe       (small: app only, ~80 MB)
+;   iscc /DAppVersion=1.0.6 /DFull packaging\installer.iss   -> dist\TalkToMe-Setup-Full.exe  (adds the NVIDIA GPU libraries)
+; The small one is also published as TalkToMe-Update.exe, which the app's updater downloads.
+; With the small installer, the app gets the GPU libraries (NVIDIA computers only) and speech models on first
+; start: only the pinned files in components.json, over HTTPS, each SHA-256 checked. For no downloads at all,
+; put "cuda" and "models" folders (made by TalkToMe.exe --prepare-offline) next to either installer.
 ;
 ; Per-user by default: installs into %LOCALAPPDATA%\Programs\TalkToMe with no admin rights and no UAC prompt.
 ; IT can install for all users instead with /ALLUSERS (Program Files; the app then leaves updates to IT).
@@ -16,8 +20,8 @@
 #ifndef CudaDir
   #define CudaDir "..\build\cuda"
 #endif
-#ifdef NoCuda
-  #define OutName "TalkToMe-Update"
+#ifdef Full
+  #define OutName "TalkToMe-Setup-Full"
 #else
   #define OutName "TalkToMe-Setup"
 #endif
@@ -65,10 +69,13 @@ Type: files; Name: "{userprograms}\Talk To Me.lnk"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifndef NoCuda
-; NVIDIA cuBLAS and cuDNN, only on computers with an NVIDIA driver.
+#ifdef Full
+; NVIDIA cuBLAS and cuDNN (the pinned, verified files from components.json), only on computers with an NVIDIA driver.
 Source: "{#CudaDir}\*"; DestDir: "{app}\cuda"; Flags: ignoreversion; Check: HasNvidiaDriver
 #endif
+; Offline install: a "cuda" folder placed next to the installer (from TalkToMe.exe --prepare-offline) is copied in,
+; so the app doesn't download the GPU libraries.
+Source: "{src}\cuda\*.dll"; DestDir: "{app}\cuda"; Flags: external skipifsourcedoesntexist ignoreversion; Check: HasNvidiaDriver
 ; Offline install: a "models" folder placed next to TalkToMe-Setup.exe is copied to the user's model folder,
 ; so the app never needs to download speech models.
 Source: "{src}\models\*"; DestDir: "{localappdata}\TalkToMe\models"; Flags: external recursesubdirs createallsubdirs skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall

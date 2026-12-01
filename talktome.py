@@ -55,6 +55,8 @@ DEFAULT_CONFIG = {
     "add_trailing_space": True,
     "min_hold_seconds": 0.25,
     "remove_fillers": True,
+    # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
+    "fix_numbers": True,
     "show_overlay": True,
     # Also put HTML on the clipboard when you dictate a list or bold text, so Word, Outlook,
     # Gmail and Google Docs get real bullets. Plain text boxes still get Markdown (- item, **bold**).
@@ -299,6 +301,22 @@ HALLUCINATIONS = {
 }
 
 
+# 9.30 -> 9:30 when it reads like a time: followed by am/pm/o'clock, or after a word like "at" or "by".
+_TIME_AFTER_WORD = re.compile(
+    r"\b(at|by|from|until|till|to|around|about|before|after|since|is|it's|be|was|and|or|between)(\s+)"
+    r"(1[0-2]|0?[1-9])\.([0-5]\d)(?!\d|[.,]\d|\s*(?:%|percent|million|billion|thousand|times|x\b|dollars|bucks|"
+    r"euros|pounds|cents|kilo|kg|km|miles|meters|metres|feet|inches|pounds|grams|liters|litres|gb|mb|tb|degrees))", re.I)
+_TIME_BEFORE_AMPM = re.compile(r"\b(1[0-2]|0?[1-9])\.([0-5]\d)(?=\s*(?:a\.?m\b|p\.?m\b|o'clock))", re.I)
+# A letter O spoken for zero inside a number: 4O5, O8 1234, 20O.
+_O_IN_NUMBER = re.compile(r"\b(?=[\dOo]*\d)(?=[\dOo]*[Oo])[\dOo]{2,}\b")
+
+
+def fix_numbers(t: str) -> str:
+    t = _TIME_AFTER_WORD.sub(r"\1\2\3:\4", t)
+    t = _TIME_BEFORE_AMPM.sub(r"\1:\2", t)
+    return _O_IN_NUMBER.sub(lambda m: m.group(0).replace("O", "0").replace("o", "0"), t)
+
+
 def local_cleanup(text: str) -> str:
     t = text.strip()
     if CFG["remove_fillers"]:
@@ -308,6 +326,8 @@ def local_cleanup(text: str) -> str:
     t = re.sub(r"[ \t]{2,}", " ", t)
     t = re.sub(r" +([,.!?;:])", r"\1", t)
     t = re.sub(r"^[,.;:\s]+", "", t)
+    if CFG.get("fix_numbers", True):
+        t = fix_numbers(t)
     # Capitalize the start of the text and of each new line.
     t = re.sub(r"(^|\n)([a-z])", lambda m: m.group(1) + m.group(2).upper(), t)
     return t.strip(" ")
@@ -1503,13 +1523,16 @@ class ReadAloud:
                 "It doesn't make dictation any slower.", pady=(8, 0))
             self._label("How it works", 11, bold=True, pady=(12, 2))
             for line in (f"1.  Hold {self.hk}, read the sentence on screen, then let go. Nothing gets typed.",
-                         "2.  The next sentence appears. You'll see what Whisper heard, just for interest.",
+                         "2.  The clip is saved and the next sentence appears. There's no score: the words it gets "
+                         "wrong are the most useful ones to learn from.",
                          "3.  Misread one? Press Redo. Don't like one? Press Skip.",
                          f"4.  About {mins_day} minutes a day is plenty. Close the window any time: "
                          "everything is saved and you pick up where you left off."):
                 self._label(line, wrap=540)
             self._label("Tips: use the microphone you normally dictate with, read at your normal pace, and "
-                        "don't worry about sounding perfect. Natural is what we want.", color=self.MUTED, pady=(10, 0))
+                        "say every word the way you normally would, whatever the spelling suggests. It only checks "
+                        "which words it heard, never your pronunciation. Natural is what we want.",
+                        color=self.MUTED, pady=(10, 0))
             self._label(f"Goal: about {TRAINING_GOAL_MIN} minutes in total, a little each day. Your recordings stay "
                         "on this computer.", color=self.MUTED, pady=(4, 0))
             self._buttons(("Start", self._start, "right", True), ("Not now", self.close, "right", False))
@@ -1604,10 +1627,15 @@ class ReadAloud:
         if stem is None:
             self.heard_lbl.configure(text="Didn't catch that (too short, too long or too quiet). Try again.", fg=self.WARN)
             return
-        errs, _ = word_errors(prompt, heard)
-        verdict = "perfect" if errs == 0 else f"{errs} word{'s' if errs != 1 else ''} different"
-        self.heard_lbl.configure(text=f"Saved. Whisper heard ({verdict}): {heard}",
-                                 fg=self.GOOD if errs == 0 else self.WARN)
+        # No score on purpose: chasing a "perfect" made people say words unnaturally, and the clips the
+        # training learns most from are exactly the ones Whisper gets wrong. Only a likely misread
+        # (a skipped or added phrase) gets a nudge to redo.
+        errs, n = word_errors(prompt, heard)
+        if n and errs / n > 0.3:
+            self.heard_lbl.configure(text="Saved. If you skipped or added words, press Redo; otherwise all good.",
+                                     fg=self.WARN)
+        else:
+            self.heard_lbl.configure(text="\u2713 Saved. Next one.", fg=self.GOOD)
         self.history.append((self.item, stem))
         self.item = None
         self.redo_btn.configure(state="normal")
@@ -1813,6 +1841,8 @@ class App:
                     tap(VK_MASK)  # stops Windows opening the Start menu on release
                 if self._is_fast():
                     self.overlay.show("Listening", symbol="\u26A1")  # lightning bolt in Fast mode
+                elif self._is_my_voice():
+                    self.overlay.show("Listening", "#22c55e", "\u2605")  # green star: your voice-trained model
                 else:
                     self.overlay.show("Listening")
                 if CFG["shortcut_hints"]:
@@ -1969,7 +1999,7 @@ class App:
             if self.to_scratch:
                 self.overlay.show(words, "#22c55e", "\u270E")
             else:
-                self.overlay.show(words, "#ffffff", "\u26A1" if self._is_fast() else "\u25CF")
+                self.overlay.show(words, "#ffffff", "\u26A1" if self._is_fast() else "\u2605" if self._is_my_voice() else "\u25CF")
 
     def _worker(self) -> None:
         while True:
@@ -2097,7 +2127,8 @@ class App:
 
         def speed_item(label, model):
             return pystray.MenuItem(
-                f"{label} ({model})", lambda icon, item: threading.Thread(
+                # A model folder of your own (e.g. a voice-trained one) shows just its name, not the long path.
+                label if ("\\" in model or "/" in model) else f"{label} ({model})", lambda icon, item: threading.Thread(
                     target=self._switch_model, args=(model,), daemon=True).start(),
                 checked=lambda i: self.transcriber.name == model, radio=True)
 
@@ -2234,10 +2265,17 @@ class App:
         return (("Keys", tuple(keys)),)  # voice commands live in the tray menu
 
     def _is_fast(self) -> bool:
-        return self.transcriber.name != SPEED_PRESETS[0][1]
+        """The last preset is the fast one; anything in between (like a voice-trained model) is not."""
+        return len(SPEED_PRESETS) > 1 and self.transcriber.name == SPEED_PRESETS[-1][1]
+
+    def _is_my_voice(self) -> bool:
+        """A model folder of your own (voice-trained) rather than a stock model name."""
+        name = self.transcriber.name or ""
+        return "\\" in name or "/" in name
 
     def _icon_image(self):
-        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner."""
+        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
+        with your voice-trained model a green badge with a little sound wave."""
         img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = self._ImageDraw.Draw(img)
         d.rounded_rectangle((22, 6, 42, 38), radius=10, fill="#e5484d")
@@ -2253,6 +2291,11 @@ class App:
             d.line(bolt + [bolt[0], bolt[1]], fill="#000000", width=7, joint="curve")  # thick black stroke
             d.polygon(bolt, fill="#000000")
             d.polygon(bolt, fill="#facc15")
+        elif self._is_my_voice():
+            d.ellipse((35, 30, 63, 58), fill="#000000")
+            d.ellipse((38, 33, 60, 55), fill="#22c55e")
+            for x, h in ((43, 4), (47, 8), (51, 11), (55, 6)):   # sound-wave bars
+                d.line((x, 44 - h, x, 44 + h), fill="white", width=3)
         return img
 
     def _refresh_tray(self) -> None:
@@ -2261,7 +2304,8 @@ class App:
             return
         try:
             icon.icon = self._icon_image()
-            icon.title = "Talk To Me (Fast)" if self._is_fast() else "Talk To Me"
+            icon.title = ("Talk To Me (Fast)" if self._is_fast() else
+                          "Talk To Me (My voice)" if self._is_my_voice() else "Talk To Me")
             icon.update_menu()
         except Exception as e:
             log.warning("Could not refresh tray icon: %s", e)
@@ -2286,7 +2330,11 @@ class App:
             if announce and self._is_fast():
                 self._flash("Fast mode", "#facc15", "\u26A1")
             elif announce:
-                self._flash("Accurate mode", "#e5484d", "\u25CF")
+                label = next((l for l, m in SPEED_PRESETS if m == self.transcriber.name), "Accurate")
+                if self._is_my_voice():
+                    self._flash(f"{label} mode", "#22c55e", "\u2605")
+                else:
+                    self._flash(f"{label} mode", "#e5484d", "\u25CF")
             else:
                 self.overlay.hide()
 

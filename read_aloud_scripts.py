@@ -60,7 +60,7 @@ SETS = [
         "Retro notes. What went well: communication with the product team and the quick turnaround on feedback. What didn't go well: requirements changed late, and we didn't have enough time for testing.",
         "Key takeaways from the user interviews. Students want fewer steps, clearer deadlines, and reminders on their phone. Several people mentioned they didn't know where to find their schedule.",
         "Next meeting is Thursday at 11:00. Before then, everyone should review the prototype and add comments directly in the file.",
-        "We talked about the roadmap for next quarter. The big themes are personalization, mobile, and reducing support tickets by 20 percent.",
+        "We talked about the roadmap for next quarter. The big themes are personalization, mobile, and reducing support tickets by 20%.",
         "Follow up with the data team about the dashboard numbers. The completion rate looks lower than last year, and we're not sure if that's real or a tracking issue.",
         "Parking lot items. Dark mode, single sign-on for parents, and a better way to upload documents.",
     ]),
@@ -80,7 +80,7 @@ SETS = [
     ("Numbers, dates and lists", "Times, dates, money and numbers. Say them the natural way.", [
         "The meeting is on Monday, January 12 at 9:30 a.m. in room 204.",
         "Our budget for the pilot is $15,000, and we've spent about $6,200 so far.",
-        "About 72 percent of students finished the survey, which is up from 58 percent last year.",
+        "About 72% of students finished the survey, which is up from 58% last year.",
         "Please call me back at 555-0142 when you get a chance.",
         "The deadline is March 3, but I'd like a draft by February 20.",
         "We have 3 options. The first is cheaper, the second is faster, and the third is the most flexible.",
@@ -88,7 +88,7 @@ SETS = [
         "Version 2.4 fixes the login bug and adds support for dark mode.",
         "We interviewed 12 students, 4 advisors, and 2 parents.",
         "The workshop runs from 1:00 to 4:30 p.m., with a 15 minute break at 2:45.",
-        "Q3 revenue was up 8 percent compared to Q2.",
+        "Q3 revenue was up 8% compared to Q2.",
         "Order 2 dozen bagels and 3 boxes of coffee for the 8:00 a.m. meeting.",
     ]),
     ("Questions and requests", "Questions, so it learns how you sound when you ask.", [
@@ -107,7 +107,7 @@ SETS = [
     ]),
     ("Project updates", "Status updates, like you'd post for your team or your manager.", [
         "Weekly update. This week we finished the research synthesis and shared the findings with the product team. Next week we'll start sketching ideas for the new dashboard. No blockers right now.",
-        "Quick status on the mobile project. Design is about 80 percent done. The remaining work is the settings screens and the error states. We should be ready for the developer handoff by the 15th.",
+        "Quick status on the mobile project. Design is about 80% done. The remaining work is the settings screens and the error states. We should be ready for the developer handoff by the 15th.",
         "We're a little behind on the accessibility audit because two people were out sick. I've asked for a one week extension, and I'll share a revised plan tomorrow morning.",
         "Good news on the pilot. The first 200 students signed up in three days, which is faster than we expected. Support tickets are low, and most of the feedback has been about small wording issues.",
         "The vendor sent the updated contract this morning. Legal is reviewing it now. Once it's signed, we can start the integration work, probably in early February.",

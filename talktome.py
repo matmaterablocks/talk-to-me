@@ -1307,7 +1307,8 @@ class ReadAloud:
                 "It doesn't make dictation any slower.", pady=(8, 0))
             self._label("How it works", 11, bold=True, pady=(12, 2))
             for line in (f"1.  Hold {self.hk}, read the sentence on screen, then let go. Nothing gets typed.",
-                         "2.  The next sentence appears. You'll see what Whisper heard, just for interest.",
+                         "2.  The clip is saved and the next sentence appears. There's no score: the words it gets "
+                         "wrong are the most useful ones to learn from.",
                          "3.  Misread one? Press Redo. Don't like one? Press Skip.",
                          f"4.  About {mins_day} minutes a day is plenty. Close the window any time: "
                          "everything is saved and you pick up where you left off."):
@@ -1410,10 +1411,15 @@ class ReadAloud:
         if stem is None:
             self.heard_lbl.configure(text="Didn't catch that (too short, too long or too quiet). Try again.", fg=self.WARN)
             return
-        errs, _ = word_errors(prompt, heard)
-        verdict = "perfect" if errs == 0 else f"{errs} word{'s' if errs != 1 else ''} different"
-        self.heard_lbl.configure(text=f"Saved. Whisper heard ({verdict}): {heard}",
-                                 fg=self.GOOD if errs == 0 else self.WARN)
+        # No score on purpose: chasing a "perfect" made people say words unnaturally, and the clips the
+        # training learns most from are exactly the ones Whisper gets wrong. Only a likely misread
+        # (a skipped or added phrase) gets a nudge to redo.
+        errs, n = word_errors(prompt, heard)
+        if n and errs / n > 0.3:
+            self.heard_lbl.configure(text="Saved. If you skipped or added words, press Redo; otherwise all good.",
+                                     fg=self.WARN)
+        else:
+            self.heard_lbl.configure(text="\u2713 Saved. Next one.", fg=self.GOOD)
         self.history.append((self.item, stem))
         self.item = None
         self.redo_btn.configure(state="normal")

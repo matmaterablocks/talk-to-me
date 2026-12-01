@@ -1,0 +1,172 @@
+{
+  "comment": "Everything the packaged Talk To Me may download. Written by packaging/pin_components.py.",
+  "gpu": {
+    "name": "NVIDIA cuBLAS 12 + cuDNN 9",
+    "wheels": [
+      {
+        "package": "nvidia-cublas-cu12",
+        "version": "12.9.2.10",
+        "url": "https://files.pythonhosted.org/packages/20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
+        "size": 553162896,
+        "sha256": "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
+        "dlls": {
+          "nvidia/cublas/bin/cublas64_12.dll": {
+            "size": 102518272,
+            "sha256": "52ce5ba0ec5327d39be6021f0f9362d2ed4d64d7206f9b5afc06398d827b8e82"
+          },
+          "nvidia/cublas/bin/cublasLt64_12.dll": {
+            "size": 668673536,
+            "sha256": "71705a7cf0923f4ab034d0d2620bbfc989ff669ac3d79f868b7a7c597ca559c5"
+          },
+          "nvidia/cublas/bin/nvblas64_12.dll": {
+            "size": 334848,
+            "sha256": "f54ac264becdb8ac866cbc0cce74f1dfe0e0c1f6e60a0629f222490d210302cd"
+          }
+        }
+      },
+      {
+        "package": "nvidia-cudnn-cu12",
+        "version": "9.28.1.4",
+        "url": "https://files.pythonhosted.org/packages/c7/bd/1d6709d2223e99f04079f16005f8ae6e11a14ee16b5eab6833686cf72fe1/nvidia_cudnn_cu12-9.28.1.4-py3-none-win_amd64.whl",
+        "size": 696300805,
+        "sha256": "3467aafa9b260e6adf5fbbfc0e21d180133305b42032aa1160be2d3142bb8b09",
+        "dlls": {
+          "nvidia/cudnn/bin/cudnn64_9.dll": {
+            "size": 272496,
+            "sha256": "24b25ac28759abdc02cf08df0c4bb24930de6c91c12210e6792c0b092d48d242"
+          },
+          "nvidia/cudnn/bin/cudnn_adv64_9.dll": {
+            "size": 229649008,
+            "sha256": "05b470689984bc7e0f9814e04c0e757fd48d55439d44ed28dffff5c45a4f37f7"
+          },
+          "nvidia/cudnn/bin/cudnn_cnn64_9.dll": {
+            "size": 2872944,
+            "sha256": "556639d57c09ec3e988281a9804e8339052c82868b37d290add25994d2ade66f"
+          },
+          "nvidia/cudnn/bin/cudnn_engines_precompiled64_9.dll": {
+            "size": 522326640,
+            "sha256": "8e1e612a25a62dae60145c01d0261c73ffd43b0ac646b2338c559445cef88cfe"
+          },
+          "nvidia/cudnn/bin/cudnn_engines_runtime_compiled64_9.dll": {
+            "size": 43971184,
+            "sha256": "fc3e56c7f7f7269c510684cd86821c386bfc39a04954aa32264b802687d80ff4"
+          },
+          "nvidia/cudnn/bin/cudnn_engines_tensor_ir64_9.dll": {
+            "size": 156784,
+            "sha256": "1abaec2e51f33b61d7149247da364d7844b2f18469ed7f07a3720860c668bff2"
+          },
+          "nvidia/cudnn/bin/cudnn_ext64_9.dll": {
+            "size": 130160,
+            "sha256": "0c8c2e8f6238a5e2b0386862f18fc32ca8cd04caec1acc327715e35935fd4a44"
+          },
+          "nvidia/cudnn/bin/cudnn_graph64_9.dll": {
+            "size": 99939952,
+            "sha256": "3d0338c111bffce696c0c83c664d5f94ec02d08116cc7e2f8735ac4a1c06c509"
+          },
+          "nvidia/cudnn/bin/cudnn_heuristic64_9.dll": {
+            "size": 94795376,
+            "sha256": "3ae1d0255b86911739e7f4843e2c122abfac5cf452ac65730acdd3f563c2177d"
+          },
+          "nvidia/cudnn/bin/cudnn_ops64_9.dll": {
+            "size": 90087024,
+            "sha256": "489e72dfa697c425c947768585e15bfb78700dd09cf4db1714be0ea2146f08d1"
+          }
+        }
+      }
+    ]
+  },
+  "models": {
+    "large-v3-turbo": {
+      "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+      "files": {
+        "config.json": {
+          "size": 2263,
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"
+        },
+        "model.bin": {
+          "size": 1617884929,
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+        },
+        "preprocessor_config.json": {
+          "size": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+        },
+        "tokenizer.json": {
+          "size": 2710337,
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"
+        },
+        "vocabulary.json": {
+          "size": 1068114,
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"
+        }
+      }
+    },
+    "small.en": {
+      "repo": "Systran/faster-whisper-small.en",
+      "revision": "d1d751a5f8271d482d14ca55d9e2deeebbae577f",
+      "files": {
+        "config.json": {
+          "size": 2657,
+          "sha256": "666a9605530ac1f61fa8177f3702b4dacec9966749e42610839fcc32661d5fae"
+        },
+        "model.bin": {
+          "size": 483545366,
+          "sha256": "62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a"
+        },
+        "tokenizer.json": {
+          "size": 2128466,
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+        },
+        "vocabulary.txt": {
+          "size": 422309,
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+        }
+      }
+    },
+    "base.en": {
+      "repo": "Systran/faster-whisper-base.en",
+      "revision": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
+      "files": {
+        "config.json": {
+          "size": 2227,
+          "sha256": "f3bc3821e9fc76a27bae538e11ae5b677dcdd352b4600429ce7951d398569aeb"
+        },
+        "model.bin": {
+          "size": 145216508,
+          "sha256": "2a166925539a16005f14ff328359f9b9adb9dc4fb631bb3b227526862e93e2ef"
+        },
+        "tokenizer.json": {
+          "size": 2128466,
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+        },
+        "vocabulary.txt": {
+          "size": 422309,
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+        }
+      }
+    },
+    "tiny.en": {
+      "repo": "Systran/faster-whisper-tiny.en",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+      "files": {
+        "config.json": {
+          "size": 2317,
+          "sha256": "14b1b421a90349bc551b881461426b561a874049cb9e4c4864f2ca384f6a7cc5"
+        },
+        "model.bin": {
+          "size": 75537502,
+          "sha256": "1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a"
+        },
+        "tokenizer.json": {
+          "size": 2128466,
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+        },
+        "vocabulary.txt": {
+          "size": 422309,
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+        }
+      }
+    }
+  }
+}

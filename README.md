@@ -4,7 +4,7 @@ Push-to-talk dictation for Windows. Hold **Ctrl + Win**, speak, release: the tex
 
 ## Install
 
-**Installer (recommended):** download [TalkToMe-Setup.exe](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Setup.exe) and run it. It's a normal Windows installer: no admin rights, no Python, no PowerShell. It installs into `%LOCALAPPDATA%\Programs\TalkToMe`, keeps your settings, word lists and speech models in `%LOCALAPPDATA%\TalkToMe`, and appears in Settings > Apps for uninstalling. The first start downloads the speech models (up to 2 GB, once). If you used the older script install, your settings, lists and training clips are copied over on first start, and the speech models it already downloaded are reused. Until the installer is code-signed, Windows may show "Windows protected your PC": click **More info** > **Run anyway**.
+**Installer (recommended):** download [TalkToMe-Setup.exe](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Setup.exe) (about 80 MB) and run it. It's a normal Windows installer: no admin rights, no Python, no PowerShell. It installs into `%LOCALAPPDATA%\Programs\TalkToMe`, keeps your settings, word lists and speech models in `%LOCALAPPDATA%\TalkToMe`, and appears in Settings > Apps for uninstalling. The first start downloads, once, NVIDIA's GPU libraries (about 1.25 GB, only on computers with an NVIDIA GPU; the app restarts itself afterwards) and the speech models (up to 2 GB). Only the exact files pinned in `packaging/components.json` are downloaded, and each is checked against its SHA-256. [TalkToMe-Setup-Full.exe](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Setup-Full.exe) (about 970 MB) already includes the GPU libraries. If you used the older script install, your settings, lists and training clips are copied over on first start, and the speech models it already downloaded are reused. Until the installer is code-signed, Windows may show "Windows protected your PC": click **More info** > **Run anyway**.
 
 For company IT (what it touches, network use, Group Policy settings, silent and offline installs): see [docs/IT-DEPLOYMENT.md](docs/IT-DEPLOYMENT.md).
 
@@ -36,7 +36,7 @@ Talk To Me updates itself from this GitHub repo. About 20 seconds after it start
 
 The installed app (TalkToMe-Setup.exe) updates the same way, but by downloading `TalkToMe-Update.exe`, checking its SHA-256 and running it silently. IT can turn updates off or point them at an internal server (see docs/IT-DEPLOYMENT.md).
 
-Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1) and push to main. The Release workflow builds and tests the Windows installers (about 30 to 60 minutes), tags `v1.0.1`, and publishes TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt and TalkToMe.zip, using the commit message as the release notes. Pushes that don't touch VERSION don't reach anyone.
+Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1) and push to main. The Release workflow builds and tests the Windows installers (about 30 to 60 minutes), tags `v1.0.1`, and publishes TalkToMe-Setup.exe, TalkToMe-Setup-Full.exe, TalkToMe-Update.exe, SHA256SUMS.txt and TalkToMe.zip, using the commit message as the release notes. Pushes that don't touch VERSION don't reach anyone.
 
 ## Use
 

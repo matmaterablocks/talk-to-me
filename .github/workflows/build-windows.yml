@@ -1,13 +1,15 @@
 # Builds the Windows installers and tests them on a clean GitHub Windows machine:
-#   TalkToMe-Setup.exe   full installer (app + NVIDIA GPU libraries), for new installs and for IT
-#   TalkToMe-Update.exe  the same without the GPU libraries; what installed copies download to update
-#   SHA256SUMS.txt       checksums; the app's updater refuses an installer that doesn't match
+#   TalkToMe-Setup.exe       small installer (the app only); on first start the app fetches the pinned,
+#                            hash-checked GPU libraries (NVIDIA computers only) and speech models
+#   TalkToMe-Setup-Full.exe  the same plus the NVIDIA GPU libraries, for IT / offline installs
+#   TalkToMe-Update.exe      a copy of TalkToMe-Setup.exe; what installed copies download to update
+#   SHA256SUMS.txt           checksums; the app's updater refuses an installer that doesn't match
 # Runs on pushes to branches (so a PR shows whether the installer still builds), by hand, and from release.yml.
 name: Build Windows installer
 on:
   push:
     branches-ignore: [main]
-    paths: [talktome.py, updater.py, read_aloud_scripts.py, requirements.txt, VERSION, talktome.ico,
+    paths: [talktome.py, updater.py, components.py, read_aloud_scripts.py, requirements.txt, VERSION, talktome.ico,
             packaging/**, .github/workflows/build-windows.yml]
   workflow_dispatch:
   workflow_call:
@@ -42,15 +44,16 @@ jobs:
             Add-Content dist/TalkToMe/components.txt
           "{0:N0} MB in dist/TalkToMe" -f ((Get-ChildItem dist/TalkToMe -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 
-      - name: Collect the NVIDIA GPU libraries (cuBLAS, cuDNN 9)
+      - name: Collect the NVIDIA GPU libraries (cuBLAS, cuDNN 9) for the full installer
         run: |
-          python -m pip install --no-deps --target build/nvidia nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
-          New-Item -ItemType Directory -Force build/cuda | Out-Null
-          Get-ChildItem build/nvidia/nvidia -Recurse -Filter *.dll | Copy-Item -Destination build/cuda
-          "# Installed in the cuda folder only on computers with an NVIDIA driver:" | Add-Content dist/TalkToMe/components.txt
-          Get-ChildItem build/nvidia -Filter "nvidia_*.dist-info" | ForEach-Object { $_.Name -replace '\.dist-info$','' } |
+          # The same pinned, SHA-256-checked download the app does on first start (components.py).
+          python components.py build/offline --no-models
+          if ($LASTEXITCODE) { throw "GPU library download or verification failed" }
+          "# NVIDIA GPU libraries (cuda folder, NVIDIA computers only; in TalkToMe-Setup-Full.exe or fetched on first start):" |
             Add-Content dist/TalkToMe/components.txt
-          Get-ChildItem build/cuda | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB)}}
+          (Get-Content packaging/components.json -Raw | ConvertFrom-Json).gpu.wheels |
+            ForEach-Object { "$($_.package)==$($_.version)" } | Add-Content dist/TalkToMe/components.txt
+          Get-ChildItem build/offline/cuda | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB)}}
 
       - name: Make test audio
         run: |
@@ -62,7 +65,7 @@ jobs:
           $s.Dispose()
           "report" | Set-Content build\expect.txt
 
-      - name: Smoke test TalkToMe.exe (imports, model download, transcription)
+      - name: Smoke test TalkToMe.exe (imports, pinned model download, transcription)
         run: |
           $p = Start-Process dist\TalkToMe\TalkToMe.exe -Wait -PassThru -ArgumentList `
             '--self-test', "`"$PWD\build\test.wav`"", "`"$PWD\build\selftest.txt`"", 'tiny.en'
@@ -78,11 +81,12 @@ jobs:
           $v = (Get-Content VERSION -Raw).Trim()
           & $iscc /Q "/DAppVersion=$v" packaging\installer.iss
           if ($LASTEXITCODE) { throw "TalkToMe-Setup.exe failed to build" }
-          & $iscc /Q "/DAppVersion=$v" /DNoCuda packaging\installer.iss
-          if ($LASTEXITCODE) { throw "TalkToMe-Update.exe failed to build" }
+          & $iscc /Q "/DAppVersion=$v" /DFull "/DCudaDir=$PWD\build\offline\cuda" packaging\installer.iss
+          if ($LASTEXITCODE) { throw "TalkToMe-Setup-Full.exe failed to build" }
+          Copy-Item dist\TalkToMe-Setup.exe dist\TalkToMe-Update.exe
           Copy-Item VERSION dist\VERSION
           Push-Location dist
-          Get-ChildItem TalkToMe-Setup.exe, TalkToMe-Update.exe | ForEach-Object {
+          Get-ChildItem TalkToMe-Setup.exe, TalkToMe-Setup-Full.exe, TalkToMe-Update.exe | ForEach-Object {
             "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
           Get-ChildItem TalkToMe-*.exe | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB)}}
@@ -110,6 +114,20 @@ jobs:
           Write-Host "Running: $([bool](Get-Process TalkToMe -ErrorAction SilentlyContinue))"
           Get-Content "$env:LOCALAPPDATA\TalkToMe\talktome.log" -Tail 25 -ErrorAction SilentlyContinue
 
+          # IT policy Downloads = 0: a model that isn't there must not be downloaded.
+          New-Item -Path HKCU:\SOFTWARE\Policies\TalkToMe -Force | Out-Null
+          New-ItemProperty -Path HKCU:\SOFTWARE\Policies\TalkToMe -Name Downloads -Value 0 -PropertyType DWord -Force | Out-Null
+          $p = Start-Process "$app\TalkToMe.exe" -Wait -PassThru -ArgumentList '--self-test', "`"$PWD\build\test.wav`"", "`"$PWD\build\selftest3.txt`"", 'base.en'
+          Remove-Item -Path HKCU:\SOFTWARE\Policies\TalkToMe -Recurse -Force
+          Get-Content build\selftest3.txt -Tail 3
+          if ($p.ExitCode -eq 0 -or (Test-Path "$env:LOCALAPPDATA\TalkToMe\models\base.en")) { throw "the Downloads policy didn't block a model download" }
+          Write-Host "Downloads = 0 blocked the model download, as it should."
+
+          # Offline staging the way IT would do it, with the installed app: downloads and verifies, writes a log.
+          $p = Start-Process "$app\TalkToMe.exe" -Wait -PassThru -ArgumentList '--prepare-offline', "`"$PWD\build\stage`"", '--no-gpu', '--models', 'tiny.en'
+          Get-Content build\stage\prepare-offline.log
+          if ($p.ExitCode -ne 0 -or -not (Test-Path build\stage\models\tiny.en\model.bin)) { throw "--prepare-offline failed" }
+
           # Update in place, the way the app does it.
           $p = Start-Process dist\TalkToMe-Update.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$PWD\build\update.log`""
           if ($p.ExitCode) { Get-Content build\update.log -Tail 60; throw "update install failed" }
@@ -130,6 +148,7 @@ jobs:
           name: windows-installer
           path: |
             dist/TalkToMe-Setup.exe
+            dist/TalkToMe-Setup-Full.exe
             dist/TalkToMe-Update.exe
             dist/SHA256SUMS.txt
           compression-level: 0

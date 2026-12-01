@@ -1879,7 +1879,8 @@ class App:
 
         def speed_item(label, model):
             return pystray.MenuItem(
-                f"{label} ({model})", lambda icon, item: threading.Thread(
+                # A model folder of your own (e.g. a voice-trained one) shows just its name, not the long path.
+                label if ("\\" in model or "/" in model) else f"{label} ({model})", lambda icon, item: threading.Thread(
                     target=self._switch_model, args=(model,), daemon=True).start(),
                 checked=lambda i: self.transcriber.name == model, radio=True)
 
@@ -2010,7 +2011,8 @@ class App:
         return (("Keys", tuple(keys)),)  # voice commands live in the tray menu
 
     def _is_fast(self) -> bool:
-        return self.transcriber.name != SPEED_PRESETS[0][1]
+        """The last preset is the fast one; anything in between (like a voice-trained model) is not."""
+        return len(SPEED_PRESETS) > 1 and self.transcriber.name == SPEED_PRESETS[-1][1]
 
     def _icon_image(self):
         """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner."""
@@ -2062,7 +2064,8 @@ class App:
             if announce and self._is_fast():
                 self._flash("Fast mode", "#facc15", "\u26A1")
             elif announce:
-                self._flash("Accurate mode", "#e5484d", "\u25CF")
+                label = next((l for l, m in SPEED_PRESETS if m == self.transcriber.name), "Accurate")
+                self._flash(f"{label} mode", "#e5484d", "\u25CF")
             else:
                 self.overlay.hide()
 

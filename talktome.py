@@ -1313,7 +1313,9 @@ class ReadAloud:
                          "everything is saved and you pick up where you left off."):
                 self._label(line, wrap=540)
             self._label("Tips: use the microphone you normally dictate with, read at your normal pace, and "
-                        "don't worry about sounding perfect. Natural is what we want.", color=self.MUTED, pady=(10, 0))
+                        "say every word the way you normally would, whatever the spelling suggests. It only checks "
+                        "which words it heard, never your pronunciation. Natural is what we want.",
+                        color=self.MUTED, pady=(10, 0))
             self._label(f"Goal: about {TRAINING_GOAL_MIN} minutes in total, a little each day. Your recordings stay "
                         "on this computer.", color=self.MUTED, pady=(4, 0))
             self._buttons(("Start", self._start, "right", True), ("Not now", self.close, "right", False))

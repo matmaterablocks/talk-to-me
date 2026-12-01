@@ -55,6 +55,8 @@ DEFAULT_CONFIG = {
     "add_trailing_space": True,
     "min_hold_seconds": 0.25,
     "remove_fillers": True,
+    # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
+    "fix_numbers": True,
     "show_overlay": True,
     # Also put HTML on the clipboard when you dictate a list or bold text, so Word, Outlook,
     # Gmail and Google Docs get real bullets. Plain text boxes still get Markdown (- item, **bold**).
@@ -256,6 +258,22 @@ HALLUCINATIONS = {
 }
 
 
+# 9.30 -> 9:30 when it reads like a time: followed by am/pm/o'clock, or after a word like "at" or "by".
+_TIME_AFTER_WORD = re.compile(
+    r"\b(at|by|from|until|till|to|around|about|before|after|since|is|it's|be|was|and|or|between)(\s+)"
+    r"(1[0-2]|0?[1-9])\.([0-5]\d)(?!\d|[.,]\d|\s*(?:%|percent|million|billion|thousand|times|x\b|dollars|bucks|"
+    r"euros|pounds|cents|kilo|kg|km|miles|meters|metres|feet|inches|pounds|grams|liters|litres|gb|mb|tb|degrees))", re.I)
+_TIME_BEFORE_AMPM = re.compile(r"\b(1[0-2]|0?[1-9])\.([0-5]\d)(?=\s*(?:a\.?m\b|p\.?m\b|o'clock))", re.I)
+# A letter O spoken for zero inside a number: 4O5, O8 1234, 20O.
+_O_IN_NUMBER = re.compile(r"\b(?=[\dOo]*\d)(?=[\dOo]*[Oo])[\dOo]{2,}\b")
+
+
+def fix_numbers(t: str) -> str:
+    t = _TIME_AFTER_WORD.sub(r"\1\2\3:\4", t)
+    t = _TIME_BEFORE_AMPM.sub(r"\1:\2", t)
+    return _O_IN_NUMBER.sub(lambda m: m.group(0).replace("O", "0").replace("o", "0"), t)
+
+
 def local_cleanup(text: str) -> str:
     t = text.strip()
     if CFG["remove_fillers"]:
@@ -265,6 +283,8 @@ def local_cleanup(text: str) -> str:
     t = re.sub(r"[ \t]{2,}", " ", t)
     t = re.sub(r" +([,.!?;:])", r"\1", t)
     t = re.sub(r"^[,.;:\s]+", "", t)
+    if CFG.get("fix_numbers", True):
+        t = fix_numbers(t)
     # Capitalize the start of the text and of each new line.
     t = re.sub(r"(^|\n)([a-z])", lambda m: m.group(1) + m.group(2).upper(), t)
     return t.strip(" ")
@@ -1597,6 +1617,8 @@ class App:
                     tap(VK_MASK)  # stops Windows opening the Start menu on release
                 if self._is_fast():
                     self.overlay.show("Listening", symbol="\u26A1")  # lightning bolt in Fast mode
+                elif self._is_my_voice():
+                    self.overlay.show("Listening", "#22c55e", "\u2605")  # green star: your voice-trained model
                 else:
                     self.overlay.show("Listening")
                 if CFG["shortcut_hints"]:
@@ -1753,7 +1775,7 @@ class App:
             if self.to_scratch:
                 self.overlay.show(words, "#22c55e", "\u270E")
             else:
-                self.overlay.show(words, "#ffffff", "\u26A1" if self._is_fast() else "\u25CF")
+                self.overlay.show(words, "#ffffff", "\u26A1" if self._is_fast() else "\u2605" if self._is_my_voice() else "\u25CF")
 
     def _worker(self) -> None:
         while True:
@@ -2014,8 +2036,14 @@ class App:
         """The last preset is the fast one; anything in between (like a voice-trained model) is not."""
         return len(SPEED_PRESETS) > 1 and self.transcriber.name == SPEED_PRESETS[-1][1]
 
+    def _is_my_voice(self) -> bool:
+        """A model folder of your own (voice-trained) rather than a stock model name."""
+        name = self.transcriber.name or ""
+        return "\\" in name or "/" in name
+
     def _icon_image(self):
-        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner."""
+        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
+        with your voice-trained model a green badge with a little sound wave."""
         img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = self._ImageDraw.Draw(img)
         d.rounded_rectangle((22, 6, 42, 38), radius=10, fill="#e5484d")
@@ -2031,6 +2059,11 @@ class App:
             d.line(bolt + [bolt[0], bolt[1]], fill="#000000", width=7, joint="curve")  # thick black stroke
             d.polygon(bolt, fill="#000000")
             d.polygon(bolt, fill="#facc15")
+        elif self._is_my_voice():
+            d.ellipse((35, 30, 63, 58), fill="#000000")
+            d.ellipse((38, 33, 60, 55), fill="#22c55e")
+            for x, h in ((43, 4), (47, 8), (51, 11), (55, 6)):   # sound-wave bars
+                d.line((x, 44 - h, x, 44 + h), fill="white", width=3)
         return img
 
     def _refresh_tray(self) -> None:
@@ -2039,7 +2072,8 @@ class App:
             return
         try:
             icon.icon = self._icon_image()
-            icon.title = "Talk To Me (Fast)" if self._is_fast() else "Talk To Me"
+            icon.title = ("Talk To Me (Fast)" if self._is_fast() else
+                          "Talk To Me (My voice)" if self._is_my_voice() else "Talk To Me")
             icon.update_menu()
         except Exception as e:
             log.warning("Could not refresh tray icon: %s", e)
@@ -2065,7 +2099,10 @@ class App:
                 self._flash("Fast mode", "#facc15", "\u26A1")
             elif announce:
                 label = next((l for l, m in SPEED_PRESETS if m == self.transcriber.name), "Accurate")
-                self._flash(f"{label} mode", "#e5484d", "\u25CF")
+                if self._is_my_voice():
+                    self._flash(f"{label} mode", "#22c55e", "\u2605")
+                else:
+                    self._flash(f"{label} mode", "#e5484d", "\u25CF")
             else:
                 self.overlay.hide()
 

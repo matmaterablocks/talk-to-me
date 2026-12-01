@@ -37,7 +37,12 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1
 - Pressing another key while holding (e.g. Ctrl+Win+Left) cancels dictation, so normal Windows shortcuts still work.
 - **Ctrl+Win+Shift** flips between Accurate and Fast (a "Fast mode" / "Accurate mode" notice pops up). In Fast mode the Listening pill shows ⚡ and the tray mic gets a lightning bolt badge.
 - **Ctrl+Win+Alt** (hold) dictates into the scratchpad window instead of the focused app. Each dictation is also copied to the clipboard; the window has Copy all and Clear.
-- **Voice formatting** (tray toggle): say "bullet list" to start a list and "bullet list" again (or "end list") to finish. Items split on commas, on sentences, or on the word "bullet" said before each item. "numbered list" makes 1. 2. 3. Say "bold", pause, the words, then "end bold" (Whisper often hears it as "and bold" or "in bold", which also work). A take that starts with "Bold." with no ending is bolded to the end. "colon" types ":".
+- **Voice formatting** (tray toggle): say "bullet list" to start a list and "end list" (or "bullet list" again) to finish. Whisper often hears "end list" as "and list" or "in list"; those close an open list too.
+  - For exact items, say "bullet" (or "next item", or "new line") before each one. Then commas and periods inside an item are kept. Saying "bullet" before two or more items starts a list by itself.
+  - Without those words, items split on sentences, and a sentence of short pieces ("eggs, milk and bread") splits on the commas. "First ... second ..." inside a list also separates items.
+  - "numbered list" makes 1. 2. 3. With **Auto lists** on (tray), saying "first ... second ... third ..." (three or more, in order) makes a numbered list without any command.
+  - Say "bold", pause, the words, then "end bold" (Whisper often hears it as "and bold" or "in bold", which also work). A take that starts with "Bold." with no ending is bolded to the end.
+- **Spoken punctuation** (tray toggle, on): "semicolon", "colon", "open paren" ... "close paren", "open quote" ... "close quote", "open bracket" ... "close bracket", "dash" (em dash), "hyphen" ("well hyphen known"), "question mark", "exclamation point", "dot dot dot", "comma", "period". The comma or period Whisper adds when you pause around a command is dropped. A mark you talk about stays as words ("a comma", "the period", "a period of time", "a dash of salt"). Takes well under a millisecond.
   - Formatted text is pasted as Markdown (`- item`, `**bold**`) for plain text boxes, plus HTML so Word, Outlook, Gmail and Google Docs show real bullets and bold. Turn off `rich_paste` in config.json for Markdown only.
 - **Shortcut hints**: while you hold Ctrl+Win, a panel in the bottom-right corner lists the other key shortcuts (after 0.25 s, so quick Windows shortcuts don't flash it). To add a row, edit `SHORTCUTS` / `VOICE_HINTS` in talktome.py. Turn off from the tray or with `shortcut_hints` in config.json.
 - **Live preview** (off by default, tray toggle): the Listening pill shows your words about once a second while you talk, using the Fast model. It shows only the last few words so it stays readable. The final text is still the full pass. If you let go while a preview pass is running, the paste can come about 0.3 s later.
@@ -49,7 +54,7 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1
   - **Daily reminder** (on): once a day, shortly after start, the pill suggests a session if today's isn't done. Only after you've started, and never once you've reached the goal.
   - **Save my dictations for training** (off by default): saves each dictation's audio and final text (after auto-fixes, and Fix a word updates it). It's written after the paste, so it adds no wait. Clips under 1 s or over 30 s are skipped.
   - Aim for 30 to 60 minutes in total; the menu shows how much you have.
-- Tray menu: Speed (Accurate or Fast), Voice formatting, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Fix a word, My words, Train on my voice, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
+- Tray menu: Speed (Accurate or Fast), Voice formatting, Spoken punctuation, Auto lists, Voice commands (the list of things you can say), Live preview, Shortcut hints, Scratchpad, Fix a word, My words, Train on my voice, Pause, Settings, Log, Check for updates, Install updates automatically, Quit.
 
 ## Settings
 

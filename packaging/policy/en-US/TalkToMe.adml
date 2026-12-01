@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Talk To Me</displayName>
+  <description>Settings for the Talk To Me dictation app</description>
+  <resources>
+    <stringTable>
+      <string id="TalkToMe">Talk To Me</string>
+      <string id="Updates">Updates</string>
+      <string id="Updates_Help">Controls whether Talk To Me contacts its update server (GitHub releases by default, or the server set in "Update source").
+
+Off: the app never checks for updates; IT deploys new versions.
+Manual: the app checks only when the user chooses Check for updates in the tray menu.
+Automatic (default): the app checks 20 seconds after it starts and then every 6 hours, and installs new versions when the user isn't dictating.
+
+An all-users install (in Program Files) never updates itself, whatever this setting says.</string>
+      <string id="Updates_Off">Off</string>
+      <string id="Updates_Manual">Manual (only when the user asks)</string>
+      <string id="Updates_Auto">Automatic</string>
+      <string id="UpdateSource">Update source</string>
+      <string id="UpdateSource_Help">Where Talk To Me gets updates instead of GitHub: an https:// address or a folder / UNC path (for example \\fileserver\software\TalkToMe) that holds VERSION, SHA256SUMS.txt and TalkToMe-Update.exe from a release. The installer is only run if its SHA-256 matches SHA256SUMS.txt.</string>
+      <string id="ModelDownloads">Block speech model downloads</string>
+      <string id="ModelDownloads_Help">When enabled, Talk To Me never downloads speech models from huggingface.co. Models must then come from "Speech model source", from a "models" folder placed next to TalkToMe-Setup.exe at install time, or be copied into %LOCALAPPDATA%\TalkToMe\models.</string>
+      <string id="ModelSource">Speech model source</string>
+      <string id="ModelSource_Help">A folder / UNC path holding one folder per speech model (for example \\fileserver\software\TalkToMe\models\large-v3-turbo\model.bin). On first use, a model is copied from here to %LOCALAPPDATA%\TalkToMe\models, so dictation never reads from the network.</string>
+      <string id="CloudCleanup">Block the optional Claude text cleanup</string>
+      <string id="CloudCleanup_Help">Talk To Me can optionally send the transcribed text (never audio) to Anthropic's Claude API to fix punctuation and mis-heard words. It is off by default and needs the user's own API key. When this policy is enabled, it can't be turned on.</string>
+      <string id="LogText">Keep dictated words out of the log</string>
+      <string id="LogText_Help">When enabled, talktome.log only records timings and the length of each dictation, never the words. (This is already the default for the installed app; the policy stops users turning it back on.)</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="Updates"><dropdownList refId="Updates" defaultItem="2">Updates:</dropdownList></presentation>
+      <presentation id="UpdateSource"><textBox refId="UpdateSource"><label>Update source:</label></textBox></presentation>
+      <presentation id="ModelSource"><textBox refId="ModelSource"><label>Model folder:</label></textBox></presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

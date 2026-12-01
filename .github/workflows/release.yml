@@ -1,6 +1,8 @@
 # Publishing an update: change the VERSION file (e.g. 1.0.0 -> 1.0.1) and push to main.
-# This workflow then tags v<VERSION> and publishes a release with TalkToMe.zip and VERSION attached.
-# Installed copies check that VERSION file and update themselves.
+# This workflow then tags v<VERSION> and publishes a release with:
+#   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the packaged app; built by build-windows.yml)
+#   TalkToMe.zip                                             (the source version, for script installs)
+#   VERSION                                                  (what installed copies check for updates)
 name: Release
 on:
   push:
@@ -10,8 +12,11 @@ on:
 permissions:
   contents: write
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
       - name: Read VERSION
@@ -22,17 +27,33 @@ jobs:
           v="$(tr -d '[:space:]' < VERSION)"
           echo "tag=v$v" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+
+  windows:
+    needs: check
+    if: needs.check.outputs.exists != '1'
+    uses: ./.github/workflows/build-windows.yml
+
+  release:
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
       - name: Build TalkToMe.zip
-        if: steps.v.outputs.exists != '1'
         run: |
           mkdir -p dist/TalkToMe
           cp talktome.py read_aloud_scripts.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
              talktome.ico install.ps1 "Install Talk To Me.cmd" "Uninstall Talk To Me.cmd" README.md dist/TalkToMe/
           cd dist && zip -r -X TalkToMe.zip TalkToMe
       - name: Publish the release
-        if: steps.v.outputs.exists != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.v.outputs.tag }}" dist/TalkToMe.zip VERSION --target "$GITHUB_SHA" \
-            --title "Talk To Me ${{ steps.v.outputs.tag }}" --notes "$(git log -1 --format=%B)"
+          # VERSION goes last: installed copies look for it, so it only appears once everything else is there.
+          gh release create "${{ needs.check.outputs.tag }}" dist/TalkToMe-Setup.exe dist/TalkToMe-Update.exe \
+            dist/SHA256SUMS.txt dist/TalkToMe.zip --target "$GITHUB_SHA" \
+            --title "Talk To Me ${{ needs.check.outputs.tag }}" --notes "$(git log -1 --format=%B)"
+          gh release upload "${{ needs.check.outputs.tag }}" VERSION

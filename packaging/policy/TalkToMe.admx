@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Group Policy template for Talk To Me. Copy TalkToMe.admx to PolicyDefinitions and en-US\TalkToMe.adml
+     to PolicyDefinitions\en-US. Settings are written to SOFTWARE\Policies\TalkToMe and read when the app starts. -->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="talktome" namespace="TalkToMe.Policies" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <categories>
+    <category name="TalkToMe" displayName="$(string.TalkToMe)" />
+  </categories>
+  <policies>
+    <policy name="Updates" class="Both" displayName="$(string.Updates)" explainText="$(string.Updates_Help)"
+            presentation="$(presentation.Updates)" key="SOFTWARE\Policies\TalkToMe">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <enum id="Updates" valueName="Updates" required="true">
+          <item displayName="$(string.Updates_Off)"><value><decimal value="0" /></value></item>
+          <item displayName="$(string.Updates_Manual)"><value><decimal value="1" /></value></item>
+          <item displayName="$(string.Updates_Auto)"><value><decimal value="2" /></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="UpdateSource" class="Both" displayName="$(string.UpdateSource)" explainText="$(string.UpdateSource_Help)"
+            presentation="$(presentation.UpdateSource)" key="SOFTWARE\Policies\TalkToMe">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="UpdateSource" valueName="UpdateSource" required="true" />
+      </elements>
+    </policy>
+    <policy name="ModelDownloads" class="Both" displayName="$(string.ModelDownloads)" explainText="$(string.ModelDownloads_Help)"
+            key="SOFTWARE\Policies\TalkToMe" valueName="ModelDownloads">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue><decimal value="0" /></enabledValue>
+      <disabledValue><decimal value="1" /></disabledValue>
+    </policy>
+    <policy name="ModelSource" class="Both" displayName="$(string.ModelSource)" explainText="$(string.ModelSource_Help)"
+            presentation="$(presentation.ModelSource)" key="SOFTWARE\Policies\TalkToMe">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="ModelSource" valueName="ModelSource" required="true" />
+      </elements>
+    </policy>
+    <policy name="CloudCleanup" class="Both" displayName="$(string.CloudCleanup)" explainText="$(string.CloudCleanup_Help)"
+            key="SOFTWARE\Policies\TalkToMe" valueName="CloudCleanup">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue><decimal value="0" /></enabledValue>
+      <disabledValue><decimal value="1" /></disabledValue>
+    </policy>
+    <policy name="LogText" class="Both" displayName="$(string.LogText)" explainText="$(string.LogText_Help)"
+            key="SOFTWARE\Policies\TalkToMe" valueName="LogText">
+      <parentCategory ref="TalkToMe" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue><decimal value="0" /></enabledValue>
+      <disabledValue><decimal value="1" /></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

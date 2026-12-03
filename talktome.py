@@ -2032,6 +2032,8 @@ class App:
             if self.paused:
                 return
             if not self.active and self._combo_held():
+                self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
+            if not self.active and self._combo_held():
                 self.active, self.cancelled, self.toggled, self.to_scratch = True, False, False, False
                 self.t_start = time.perf_counter()
                 self.recorder.start()
@@ -2080,6 +2082,27 @@ class App:
             "windows": (0x5B, 0x5C), "left windows": (0x5B,), "right windows": (0x5C,),
             "alt": (0x12,), "left alt": (0xA4,), "right alt": (0xA5,),
             "shift": (0x10,), "left shift": (0xA0,), "right shift": (0xA1,)}
+
+    def _drop_stale_keys(self) -> None:
+        """Forget modifier keys Windows says are up. A key-up can be missed (for example while we
+        were pasting, or after the lock screen), and a stale Alt used to send every take to the
+        scratchpad, a stale Shift to flip the speed."""
+        for name in list(self.down):
+            vks = self._VKS.get(name)
+            if vks is None:
+                if "alt" in name:
+                    vks = (0x12,)
+                elif "shift" in name:
+                    vks = (0x10,)
+                elif "ctrl" in name:
+                    vks = (0x11,)
+                elif "windows" in name:
+                    vks = (0x5B, 0x5C)
+                else:
+                    continue
+            if not any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks):
+                self.down.discard(name)
+                log.info("Cleared a stuck key: %s (its key-up was missed).", name)
 
     def _hotkey_physically_held(self) -> bool | None:
         """True if every hotkey key is down right now, None if a key can't be checked."""

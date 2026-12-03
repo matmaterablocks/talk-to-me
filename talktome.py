@@ -63,6 +63,12 @@ DEFAULT_CONFIG = {
     "output_mode": "paste",
     "add_trailing_space": True,
     "min_hold_seconds": 0.25,
+    # Anti-clipping (tray > Catch clipped words). Pre-roll keeps this much audio from just BEFORE you press
+    # the hotkey, so a first syllable said a touch early isn't lost. It adds no wait (the mic is always open).
+    "preroll_ms": 400,
+    # Release tail keeps listening this long AFTER you let go, because people release before the last word
+    # is finished. This one is a real wait: the paste comes this much later (0 = stop at once).
+    "release_tail_ms": 200,
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
     "fix_numbers": True,
@@ -1259,13 +1265,13 @@ class Transcriber:
 class Recorder:
     """Keeps the mic stream open so recording starts instantly. Audio is only kept while holding."""
 
-    PREROLL = int(0.25 * SAMPLE_RATE)  # catch the first syllable said slightly early
+    MAX_PREROLL = SAMPLE_RATE  # ring holds the last 1 s; each take keeps preroll_ms of it
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.recording = False
         self.chunks: list[np.ndarray] = []
-        self.ring = np.zeros(self.PREROLL, dtype=np.float32)
+        self.ring = np.zeros(self.MAX_PREROLL, dtype=np.float32)
         self.level = 0.0
         self.stream = sd.InputStream(
             samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=480,
@@ -1282,11 +1288,12 @@ class Recorder:
                 self.chunks.append(mono)
             else:
                 n = len(mono)
-                self.ring = np.concatenate([self.ring[n:], mono]) if n < self.PREROLL else mono[-self.PREROLL:]
+                self.ring = np.concatenate([self.ring[n:], mono]) if n < self.MAX_PREROLL else mono[-self.MAX_PREROLL:]
 
     def start(self) -> None:
         with self.lock:
-            self.chunks = [self.ring.copy()]
+            keep = min(self.MAX_PREROLL, max(0, int(CFG.get("preroll_ms", 400) or 0) * SAMPLE_RATE // 1000))
+            self.chunks = [self.ring[len(self.ring) - keep:].copy()] if keep else []
             self.recording = True
 
     def snapshot(self) -> np.ndarray:
@@ -1891,6 +1898,7 @@ class App:
         self.down: set[str] = set()       # exact names currently held (e.g. "left ctrl")
         self.active = False
         self.release_pending = 0.0        # time of a hotkey key-up we're still confirming
+        self.tailing = False              # release confirmed; still recording the release tail
         self.finish_lock = threading.Lock()
         self.cancelled = False
         self.injecting = False
@@ -2021,14 +2029,16 @@ class App:
         if e.event_type == "down":
             self.down.add(name)
             if self.release_pending:
-                if self._part_of_hotkey(name):
+                if self._part_of_hotkey(name) and not self.tailing:
                     # The key came back while we were confirming the release: that key-up was a
                     # glitch (some keyboard software sends them), so keep recording.
                     with self.finish_lock:
                         self.release_pending = 0.0
                     log.info("Ignored a false key-up for %s; still listening.", name)
                     return
-                self._finish_take()  # really let go and already typing the next thing
+                # Really let go and already typing (or starting the next take): end the tail now,
+                # so the new keystrokes aren't recorded and the next take starts cleanly.
+                self._finish_take()
             if self.paused:
                 return
             if not self.active and self._combo_held():
@@ -2125,7 +2135,16 @@ class App:
             if elapsed >= 0.05:
                 held = self._hotkey_physically_held()
                 if not held:
-                    self._finish_take()
+                    # Keep listening a little longer: people let go before the last word is done.
+                    tail = max(0, int(CFG.get("release_tail_ms", 200) or 0)) / 1000
+                    self.tailing = True
+                    while (time.perf_counter() - t0 < tail and self.release_pending == t0
+                           and self.session == session):
+                        time.sleep(0.01)
+                    with self.finish_lock:  # a key press may already have ended it (and begun a new take)
+                        mine = self.release_pending == t0 and self.session == session
+                    if mine:
+                        self._finish_take()
                     return
                 if elapsed > 0.3 and not warned:
                     warned = True
@@ -2136,8 +2155,9 @@ class App:
         with self.finish_lock:
             if not self.active or not self.release_pending:
                 return
-            t_release = self.release_pending
+            t_release = self.release_pending  # the key-up itself, so logged latency includes the tail
             self.release_pending = 0.0
+            self.tailing = False
             self.active = False
             self.overlay.hide_hints()
             audio = self.recorder.stop()
@@ -2360,6 +2380,10 @@ class App:
                     target=self._switch_model, args=(model,), daemon=True).start(),
                 checked=lambda i: self.transcriber.name == model, radio=True)
 
+        def choice_item(key, value, label):
+            return pystray.MenuItem(label, lambda icon, item: self._set_setting(key, value),
+                                    checked=lambda i: CFG.get(key) == value, radio=True)
+
         hk = " + ".join(k.title() for k in self.hotkey)
         menu = pystray.Menu(
             pystray.MenuItem(f"Hold {hk} to talk", None, enabled=False),
@@ -2378,6 +2402,15 @@ class App:
                 pystray.MenuItem(f"{k}  \u2192  {a}", None, enabled=False) for k, a, _ in VOICE_HINTS))),
             pystray.MenuItem("Live preview while talking", lambda icon, item: self._toggle_setting("live_preview"),
                              checked=lambda i: CFG["live_preview"]),
+            pystray.MenuItem("Catch clipped words", pystray.Menu(
+                pystray.MenuItem("Listen after release (adds this much wait)", None, enabled=False),
+                *(choice_item("release_tail_ms", ms, label) for ms, label in (
+                    (0, "Off (stop at once)"), (100, "100 ms"), (200, "200 ms (default)"),
+                    (300, "300 ms"), (500, "500 ms"))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Keep audio from before the press (no wait)", None, enabled=False),
+                *(choice_item("preroll_ms", ms, label) for ms, label in (
+                    (0, "Off"), (250, "250 ms"), (400, "400 ms (default)"), (600, "600 ms"), (1000, "1 second"))))),
             pystray.MenuItem("Shortcut hints while holding", lambda icon, item: self._toggle_setting("shortcut_hints"),
                              checked=lambda i: CFG["shortcut_hints"]),
             pystray.MenuItem("Scratchpad (hold Ctrl+Win+Alt)", lambda icon, item: self.overlay.scratch_show()),
@@ -2410,7 +2443,10 @@ class App:
         self.icon.run_detached()
 
     def _toggle_setting(self, key: str) -> None:
-        CFG[key] = not CFG[key]
+        self._set_setting(key, not CFG[key])
+
+    def _set_setting(self, key: str, value) -> None:
+        CFG[key] = value
         try:
             saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
             saved[key] = CFG[key]

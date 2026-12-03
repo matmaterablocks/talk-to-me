@@ -72,6 +72,8 @@ Edit `%USERPROFILE%\TalkToMe\config.json`, then open **Talk To Me** from the Des
 - `model`: `large-v3-turbo` (default, most accurate) or `small.en` (about 3x faster, a few more mistakes). Easiest to switch from the tray's Speed menu.
 - `vocabulary`: starter words used to create `words.txt` the first time (edit `words.txt` after that)
 - `output_mode`: `paste` (default) or `type` (for apps that block paste)
+- `release_tail_ms` (default 200): keeps listening this long after you let go, so a last word you're still finishing isn't cut off. The paste comes this much later; 0 turns it off. Also in the tray under **Catch clipped words**.
+- `preroll_ms` (default 400): keeps this much audio from just before you press the hotkey, so an early first syllable isn't lost. No added wait. Same tray menu.
 - `llm_cleanup` + `anthropic_api_key`: optional Claude pass that fixes mis-heard words, punctuation and false starts. Off by default; adds about a second. `llm_model` defaults to `claude-opus-5-5` at `low` effort; `claude-haiku-5-5` is faster and cheaper.
 
 ## Measured on this laptop (NVIDIA T1200), time from letting go to text
@@ -86,5 +88,5 @@ Each pass costs about 1.5 s on this GPU no matter how short the clip, so long ta
 
 ## Notes
 
-- The mic stays open in the background so recording starts instantly. Windows shows the mic-in-use icon; audio is only kept while the keys are held.
+- The mic stays open in the background so recording starts instantly. Windows shows the mic-in-use icon; audio is only kept while the keys are held, plus a short moment before the press and after the release (see `preroll_ms` and `release_tail_ms`). Before you press, only the last second is held in memory and it's never saved.
 - It can't paste into apps running as administrator unless it's also run as administrator.

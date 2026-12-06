@@ -1948,6 +1948,7 @@ class App:
     def __init__(self) -> None:
         self.hotkey = [k.lower() for k in CFG["hotkey"]]
         self.down: set[str] = set()       # exact names currently held (e.g. "left ctrl")
+        self.down_at: dict[str, float] = {}  # when each of those was last pressed (or auto-repeated)
         self.active = False
         self.release_pending = 0.0        # time of a hotkey key-up we're still confirming
         self.tailing = False              # release confirmed; still recording the release tail
@@ -2080,6 +2081,7 @@ class App:
         name = e.name.lower()
         if e.event_type == "down":
             self.down.add(name)
+            self.down_at[name] = time.perf_counter()
             if self.release_pending:
                 if self._part_of_hotkey(name) and not self.tailing:
                     # The key came back while we were confirming the release: that key-up was a
@@ -2149,8 +2151,16 @@ class App:
     def _drop_stale_keys(self) -> None:
         """Forget modifier keys Windows says are up. A key-up can be missed (for example while we
         were pasting, or after the lock screen), and a stale Alt used to send every take to the
-        scratchpad, a stale Shift to flip the speed."""
+        scratchpad, a stale Shift to flip the speed.
+
+        Only keys pressed a while ago are checked. Windows updates its key state only after every keyboard
+        hook has seen the event, so a key pressed just now still reads as up. 1.0.6 checked those too and
+        "cleared" the Win key you'd just pressed, so the take only started on the key's auto-repeat,
+        about 0.5 to 1 s later (that was the slow Listening pill)."""
+        now = time.perf_counter()
         for name in list(self.down):
+            if now - self.down_at.get(name, 0.0) < 0.5:
+                continue
             vks = self._VKS.get(name)
             if vks is None:
                 if "alt" in name:

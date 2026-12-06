@@ -80,14 +80,20 @@ def check(repo: str = "", source: str = "") -> str | None:
     return latest if _ver(latest) > _ver(current_version()) else None
 
 
-def _download_installer(repo: str, source: str) -> str:
-    """Packaged app: fetches TalkToMe-Update.exe and checks its SHA-256 against SHA256SUMS.txt."""
+def _expected_sha256(name: str, repo: str, source: str) -> str:
+    """The SHA-256 that the release's SHA256SUMS.txt lists for this file. Raises if it isn't listed."""
     with _open("SHA256SUMS.txt", repo, 15, source) as r:
         sums = r.read(1 << 16).decode("utf-8", "replace")
     want = next((ln.split()[0].lower() for ln in sums.splitlines()
-                 if len(ln.split()) == 2 and ln.split()[1].lstrip("*") == INSTALLER), None)
+                 if len(ln.split()) == 2 and ln.split()[1].lstrip("*") == name), None)
     if not want:
-        raise ValueError(f"SHA256SUMS.txt doesn't list {INSTALLER}")
+        raise ValueError(f"SHA256SUMS.txt doesn't list {name}")
+    return want
+
+
+def _download_installer(repo: str, source: str) -> str:
+    """Packaged app: fetches TalkToMe-Update.exe and checks its SHA-256 against SHA256SUMS.txt."""
+    want = _expected_sha256(INSTALLER, repo, source)
     with _open("VERSION", repo, 15, source) as r:
         version = r.read(64).decode("utf-8", "replace").strip()
     shutil.rmtree(STAGE, ignore_errors=True)
@@ -114,8 +120,14 @@ def download(repo: str = "", source: str = "") -> str:
     tmp_dir = APP_DIR / "update-unpacking"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     try:
+        want = _expected_sha256("TalkToMe.zip", repo, source)  # every release since 1.0.10 lists it
+        h = hashlib.sha256()
         with _open("TalkToMe.zip", repo, 60, source) as r, open(tmp_zip, "wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+            while chunk := r.read(1 << 20):
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != want:
+            raise ValueError("TalkToMe.zip doesn't match SHA256SUMS.txt; not installing it")
         with zipfile.ZipFile(tmp_zip) as z:
             for name in z.namelist():  # refuse paths that would land outside the folder
                 if name.startswith(("/", "\\")) or ".." in Path(name).parts:

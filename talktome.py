@@ -120,9 +120,10 @@ DEFAULT_CONFIG = {
     # Once a day, a few seconds after start, the pill reminds you if today's session isn't done. Only after
     # you've started training, and never once you've reached the goal.
     "training_reminder": True,
-    # Write what you dictated into talktome.log (handy for fixing mis-hearings). The packaged app leaves it
-    # out by default, so the log only has timings; IT can lock it off with the LogText policy.
-    "log_dictated_text": not FROZEN,
+    # Write what you dictated into talktome.log (handy for fixing mis-hearings). Off by default: your words are
+    # never stored anywhere unless you turn this (or Save my dictations for training) on. IT can lock it off
+    # with the LogText policy.
+    "log_dictated_text": False,
     # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it.
     "auto_update": True,
     "update_repo": "matmaterablocks/talk-to-me",
@@ -422,6 +423,12 @@ def get_clipboard_text() -> str | None:
 
 user32.RegisterClipboardFormatW.restype = wintypes.UINT
 CF_HTML = user32.RegisterClipboardFormatW("HTML Format")
+# Marks our clipboard writes as private, the way password managers do: Windows clipboard history (Win+V) and
+# cloud clipboard sync skip them, and clipboard-monitoring apps are asked to ignore them. Dictation only passes
+# through the clipboard to be pasted, so it shouldn't linger in any of those.
+CF_EXCLUDE_MONITOR = user32.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+CF_IN_HISTORY = user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
+CF_TO_CLOUD = user32.RegisterClipboardFormatW("CanUploadToCloudClipboard")
 
 
 def _put(fmt: int, raw: bytes) -> None:
@@ -443,7 +450,7 @@ def _cf_html(fragment: str) -> bytes:
     return (head.format(hlen, end_html, start_frag, end_frag) + pre).encode() + frag + post.encode() + b"\0"
 
 
-def set_clipboard_text(text: str, html: str | None = None) -> bool:
+def set_clipboard_text(text: str, html: str | None = None, private: bool = True) -> bool:
     if not _open_clipboard():
         return False
     try:
@@ -451,6 +458,10 @@ def set_clipboard_text(text: str, html: str | None = None) -> bool:
         _put(CF_UNICODETEXT, text.encode("utf-16-le") + b"\0\0")
         if html:
             _put(CF_HTML, _cf_html(html))
+        if private:
+            _put(CF_EXCLUDE_MONITOR, b"\0\0\0\0")
+            _put(CF_IN_HISTORY, b"\0\0\0\0")   # DWORD 0: not in Win+V history
+            _put(CF_TO_CLOUD, b"\0\0\0\0")     # DWORD 0: not synced to other devices
         return True
     finally:
         user32.CloseClipboard()
@@ -614,7 +625,7 @@ class PersonalLists:
         self.refresh()
         if "TRAINING" in globals():
             TRAINING.refix_last()
-        log.info("Added fix %r -> %r (word list: %s)", heard, right, add_word)
+        log.info("Added fix %s -> %s (word list: %s)", said(heard), said(right), add_word)
 
 
 LISTS = PersonalLists()
@@ -2559,7 +2570,12 @@ class App:
             _key(VK_CONTROL, True)
             time.sleep(0.25)  # let the app read the clipboard before we restore it
             if old is not None:
-                set_clipboard_text(old)
+                set_clipboard_text(old, private=False)  # what you had copied, back as it was
+            elif _open_clipboard():
+                try:
+                    user32.EmptyClipboard()  # nothing to restore (e.g. you'd copied a picture): don't leave your words
+                finally:
+                    user32.CloseClipboard()
         finally:
             self.injecting = False
 

@@ -507,12 +507,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let a = NSAlert()
         a.messageText = "Installing Talk To Me \(n)"
         a.informativeText = """
-        The new version is downloading. Then:
-
-        1. Quit Talk To Me (menu bar icon > Quit).
-        2. Open the download and drag Talk To Me into Applications. Choose Replace.
-        3. Open Talk To Me. If macOS says it can't check it, go to System Settings > Privacy & Security and click Open Anyway.
-        4. In Privacy & Security > Accessibility, switch Talk To Me off, then on again. macOS asks for this after every update. The Setup window will walk you through it.
+        1. Quit Talk To Me, then drag the new one into Applications (Replace).
+        2. Open it. If blocked: Privacy & Security > Open Anyway.
+        3. Switch Accessibility off and on for Talk To Me.
         """
         a.addButton(withTitle: "OK")
         a.runModal()

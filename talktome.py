@@ -72,6 +72,13 @@ DEFAULT_CONFIG = {
     # Skip that wait when you'd already stopped talking before you let go (the usual case). Checked on the
     # audio just before the release, so the click of the keys coming up doesn't count as talking.
     "release_tail_smart": True,
+    # Accurate mode sends short phrases through the Fast model: under this many seconds of audio, Accurate's
+    # bigger model costs ~1 s more for little gain. "Full accurate" (tray > More settings) turns this off.
+    "accurate_short_seconds": 3.0,
+    "full_accurate": False,
+    # Tap the hotkey to start listening and tap it again to stop, instead of holding it. Holding still works.
+    "tap_to_toggle": False,
+    "tap_max_seconds": 0.35,     # a press shorter than this counts as a tap
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
     "fix_numbers": True,
@@ -1099,6 +1106,8 @@ class LLMCleaner:
 # Tray "Speed" presets. Measured on an NVIDIA T1200: each pass has a fixed cost set by the model's
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
+PILL_COLOR = "#e5484d"  # the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
+
 SPEED_PRESETS = [
     ("Accurate", "large-v3-turbo"),      # ~1.5 s after you let go
     ("Fast", "small.en"),                # ~0.5 s, a few more mistakes
@@ -1224,13 +1233,18 @@ class Transcriber:
         except Exception as e:
             log.warning("GPU keep-awake failed: %s", e)
 
-    def transcribe(self, audio: np.ndarray, context: str = "") -> str:
+    def transcribe(self, audio: np.ndarray, context: str = "", model_name: str | None = None) -> str:
+        """model_name: use that loaded model for this one pass (Accurate sends short phrases to Fast)."""
         prompt = LISTS.hint
         if context:
             prompt = (prompt + ". " if prompt else "") + context[-200:]
         dur = len(audio) / SAMPLE_RATE
         with self.lock:
-            segments, _ = self.model.transcribe(
+            model = self.model
+            self.last_name = self.name
+            if model_name and model_name != self.name and model_name in self.cache:
+                model, self.last_name = self.cache[model_name][0], model_name
+            segments, _ = model.transcribe(
                 audio,
                 language=CFG["language"] or None,
                 beam_size=1,
@@ -1466,7 +1480,7 @@ class Overlay:
                 except Exception:
                     pass  # the poll picks it up
 
-    def show(self, text: str, color: str = "#e5484d", symbol: str = "\u25CF", t0: float = 0.0) -> None:
+    def show(self, text: str, color: str = PILL_COLOR, symbol: str = "\u25CF", t0: float = 0.0) -> None:
         self.q.put((text, color, symbol, t0))
         self._wake_evt.set()
 
@@ -1952,6 +1966,7 @@ class App:
         self.active = False
         self.release_pending = 0.0        # time of a hotkey key-up we're still confirming
         self.tailing = False              # release confirmed; still recording the release tail
+        self.latched = False              # tap to toggle: still listening after a quick tap, until the next tap
         self.finish_lock = threading.Lock()
         self.cancelled = False
         self.injecting = False
@@ -2095,6 +2110,13 @@ class App:
                 self._finish_take()
             if self.paused:
                 return
+            if self.latched and self.active:
+                if self._combo_held():
+                    self._end_latched(cancel=False)  # second tap: done talking
+                    return
+                if not self._part_of_hotkey(name):
+                    self._end_latched(cancel=True)  # typing something else: drop this take
+                    return
             if not self.active and self._combo_held():
                 self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
             if not self.active and self._combo_held():
@@ -2137,7 +2159,7 @@ class App:
                     self.overlay.hide_hints()
         else:
             self.down.discard(name)
-            if self.active and self._part_of_hotkey(name) and not self.release_pending:
+            if self.active and self._part_of_hotkey(name) and not self.release_pending and not self.latched:
                 # Don't stop yet: confirm the key is really up first (keeps recording meanwhile).
                 self.release_pending = time.perf_counter()
                 threading.Thread(target=self._confirm_release, args=(self.session,), daemon=True).start()
@@ -2197,6 +2219,8 @@ class App:
             elapsed = time.perf_counter() - t0
             if elapsed >= 0.05:
                 held = self._hotkey_physically_held()
+                if not held and self._should_latch(t0, session):
+                    return
                 if not held:
                     # Keep listening a little longer: people let go before the last word is done.
                     tail = max(0, int(CFG.get("release_tail_ms", 200) or 0)) / 1000
@@ -2223,6 +2247,49 @@ class App:
                     warned = True
                     log.info("Got a key-up but the hotkey is still held; still listening.")
             time.sleep(0.01)
+
+    def _should_latch(self, t0: float, session: int) -> bool:
+        """Tap to toggle: a quick tap keeps listening until the next tap. A longer hold works as usual."""
+        if not CFG.get("tap_to_toggle") or self.cancelled or self.toggled:
+            return False
+        if t0 - self.t_start > float(CFG.get("tap_max_seconds", 0.35) or 0.35):
+            return False
+        with self.finish_lock:
+            if self.release_pending != t0 or self.session != session or not self.active:
+                return False
+            self.release_pending = 0.0
+            self.latched = True
+        self.overlay.hide_hints()
+        self.overlay.show("Listening \u2014 tap again to stop", *self._pill_style())
+        log.info("Tap: listening until the next tap.")
+        return True
+
+    def _end_latched(self, cancel: bool) -> None:
+        if any("windows" in p for p in self.hotkey):
+            tap(VK_MASK)  # the second tap's Win key-up must not open the Start menu
+        with self.finish_lock:
+            self.latched = False
+            self.cancelled = self.cancelled or cancel
+            t = self.release_pending = time.perf_counter()
+            self.tailing = True  # a key press in the next 0.1 s finishes it now instead of resuming it
+        if cancel:
+            self._finish_take()
+            return
+
+        def finish(session=self.session):
+            time.sleep(0.1)  # the mic delivers audio ~90 ms late: keep the words said just before the tap
+            with self.finish_lock:
+                mine = self.release_pending == t and self.session == session
+            if mine:
+                self._finish_take()
+        threading.Thread(target=finish, daemon=True).start()
+
+    def _pill_style(self) -> tuple[str, str]:
+        if self._is_fast():
+            return PILL_COLOR, "\u26A1"
+        if self._is_my_voice():
+            return "#22c55e", "\u2605"
+        return PILL_COLOR, "\u25CF"
 
     def _finish_take(self) -> None:
         with self.finish_lock:
@@ -2341,6 +2408,18 @@ class App:
             if job[0] == "final":
                 self.overlay.hide()
 
+    def _short_phrase_model(self, audio_len: int) -> str | None:
+        """In Accurate mode, a short phrase goes through the Fast model (~0.5 s instead of ~1.5 s after you let
+        go; on a few words the two hear the same). Not in Full accurate, Fast, or a voice-trained model."""
+        if CFG.get("full_accurate") or len(SPEED_PRESETS) < 2 or self.transcriber.name != SPEED_PRESETS[0][1]:
+            return None
+        fast = SPEED_PRESETS[-1][1]
+        if fast not in self.transcriber.cache:
+            return None
+        if audio_len >= float(CFG.get("accurate_short_seconds", 3.0) or 0) * SAMPLE_RATE:
+            return None
+        return fast
+
     def _is_junk(self, raw: str, audio_len: int) -> bool:
         if not raw:
             return True
@@ -2355,8 +2434,11 @@ class App:
                 to_scratch: bool = False) -> None:
         parts = self.partials.pop(session, [])
         early = len(parts)
+        use = self._short_phrase_model(total_len) if not early else None
+        self.transcriber.last_name = self.transcriber.name
         if tail.size and float(np.max(np.abs(tail))) >= 0.01:
-            parts.append(self.transcriber.transcribe(tail, " ".join(parts)))
+            parts.append(self.transcriber.transcribe(tail, " ".join(parts), use))
+        used = self.transcriber.last_name
         t1 = time.perf_counter()
         raw = " ".join(p for p in parts if p).strip()
         audio = self.full_audio.pop(session, None)
@@ -2367,7 +2449,7 @@ class App:
             prompt = reader.prompt
             stem = None
             if audio is not None and heard and prompt:
-                stem = TRAINING.save(audio, prompt, "reading", heard, self.transcriber.name)
+                stem = TRAINING.save(audio, prompt, "reading", heard, used)
             self.overlay.call(lambda: reader.recorded(prompt, heard, stem))
             return
         if self._is_junk(raw, total_len):
@@ -2388,7 +2470,7 @@ class App:
         if audio is not None and CFG["save_for_training"]:
             # Saved after the paste (the thread waits for nothing but disk), so it adds no wait.
             threading.Thread(target=TRAINING.save, daemon=True,
-                             args=(audio, LISTS.fix(raw), "dictations", raw, self.transcriber.name)).start()
+                             args=(audio, LISTS.fix(raw), "dictations", raw, used)).start()
         if to_scratch:
             set_clipboard_text(text.strip("\n "), html)
             self.overlay.scratch_append(text)
@@ -2398,7 +2480,7 @@ class App:
         if CFG["add_trailing_space"] and not text.endswith(("\n", " ")):
             text += " "
         log.info("%.1fs audio (%s, %d early parts) -> text %.2fs after release, %.2fs total: %s",
-                 total_len / SAMPLE_RATE, self.transcriber.name, early,
+                 total_len / SAMPLE_RATE, used, early,
                  t1 - t_release, time.perf_counter() - t_release, said(text))
         self._wait_for_release()
         self._output(text, html)
@@ -2495,6 +2577,12 @@ class App:
             pystray.MenuItem("Train on my voice", train_menu, visible=training_started),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("More settings", pystray.Menu(
+                pystray.MenuItem("Full accurate (Accurate for short phrases too)",
+                                 lambda icon, item: self._toggle_setting("full_accurate"),
+                                 checked=lambda i: CFG["full_accurate"]),
+                pystray.MenuItem(f"Tap {hk} to start, tap again to stop",
+                                 lambda icon, item: self._toggle_setting("tap_to_toggle"),
+                                 checked=lambda i: CFG["tap_to_toggle"]),
                 pystray.MenuItem("Catch clipped words", pystray.Menu(
                     pystray.MenuItem("Listen after release (adds this much wait)", None, enabled=False),
                     *(choice_item("release_tail_ms", ms, label) for ms, label in (
@@ -2633,7 +2721,7 @@ class App:
         with your voice-trained model a green badge with a little sound wave."""
         img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = self._ImageDraw.Draw(img)
-        d.rounded_rectangle((22, 6, 42, 38), radius=10, fill="#e5484d")
+        d.rounded_rectangle((22, 6, 42, 38), radius=10, fill=PILL_COLOR)
         # White stand with a black outline so it shows on both light and dark taskbars.
         d.arc((13, 19, 51, 49), 0, 180, fill="#000000", width=7)
         d.line((32, 47, 32, 59), fill="#000000", width=7)
@@ -2689,7 +2777,7 @@ class App:
                 if self._is_my_voice():
                     self._flash(f"{label} mode", "#22c55e", "\u2605")
                 else:
-                    self._flash(f"{label} mode", "#e5484d", "\u25CF")
+                    self._flash(f"{label} mode", PILL_COLOR, "\u25CF")
             else:
                 self.overlay.hide()
 

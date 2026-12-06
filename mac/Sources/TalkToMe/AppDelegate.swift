@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.hotkey.start()
             }
         }
+        watchForTrust()
         setup.model.hotkeyLabel = hotkey.combo.label
         setup.model.usesFn = hotkey.combo == .fn
 
@@ -76,6 +77,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             updater.start()
+        }
+    }
+
+    /// Until Accessibility is switched on, look every 2 s; once it is, start watching the talk keys (macOS
+    /// doesn't tell apps when that permission changes).
+    private func watchForTrust() {
+        guard !Hotkey.trusted else { return }
+        Task { @MainActor [weak self] in
+            while !Hotkey.trusted {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            Log.info("Accessibility switched on")
+            self?.hotkey.start()
+            self?.setup.model.refresh()
+            self?.pill.flash("All set. Hold \(self?.hotkey.combo.short ?? "") to talk", Brand.green, "\u{2713}", seconds: 3)
         }
     }
 

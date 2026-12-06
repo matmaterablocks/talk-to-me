@@ -14,23 +14,25 @@ APP="dist/Talk To Me.app"
 rm -rf dist
 mkdir -p dist
 
-# Universal (Apple silicon + Intel) if it builds, else Apple silicon only.
+# Universal (Apple silicon + Intel): each architecture is built on its own and the two are joined with lipo
+# (SwiftPM's multi-arch mode trips over WhisperKit's package). If the Intel build fails, Apple silicon only.
 ARCHS="${ARCHS:-arm64 x86_64}"
-build() {
-    local args=()
-    for a in $1; do args+=(--arch "$a"); done
-    swift build -c release "${args[@]}" --product TalkToMe && BIN_DIR="$(swift build -c release "${args[@]}" --show-bin-path)"
-}
-if ! build "$ARCHS"; then
-    echo "::warning::Universal build failed; building for Apple silicon only"
-    ARCHS="arm64"
-    build "$ARCHS"
-fi
-echo "Built for: $ARCHS"
-lipo -info "$BIN_DIR/TalkToMe"
+BINS=()
+for a in $ARCHS; do
+    if swift build -c release --arch "$a" --product TalkToMe; then
+        BIN_DIR="$(swift build -c release --arch "$a" --show-bin-path)"
+        BINS+=("$BIN_DIR/TalkToMe")
+    elif [ "$a" = arm64 ]; then
+        exit 1
+    else
+        echo "::warning::The $a build failed; this build runs on Apple silicon only"
+    fi
+done
+lipo -create "${BINS[@]}" -output dist/TalkToMe
+lipo -info dist/TalkToMe
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/TalkToMe" "$APP/Contents/MacOS/TalkToMe"
+mv dist/TalkToMe "$APP/Contents/MacOS/TalkToMe"
 for b in "$BIN_DIR"/*.bundle; do
     [ -e "$b" ] && cp -R "$b" "$APP/Contents/Resources/"
 done

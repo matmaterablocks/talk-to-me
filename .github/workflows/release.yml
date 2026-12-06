@@ -3,6 +3,8 @@
 #   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the packaged app; built by build-windows.yml)
 #   TalkToMe.zip                                             (the source version, for script installs)
 #   VERSION                                                  (what installed copies check for updates)
+#   TalkToMe-Mac.dmg, VERSION-mac                            (the Mac app; built by build-mac.yml. If the Mac
+#                                                             build fails, Windows still ships without it)
 name: Release
 on:
   push:
@@ -33,8 +35,16 @@ jobs:
     if: needs.check.outputs.exists != '1'
     uses: ./.github/workflows/build-windows.yml
 
+  mac:
+    needs: check
+    if: needs.check.outputs.exists != '1'
+    uses: ./.github/workflows/build-mac.yml
+    secrets: inherit
+
   release:
-    needs: [check, windows]
+    needs: [check, windows, mac]
+    # A broken Mac build must not hold back a Windows release.
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +52,11 @@ jobs:
         with:
           name: windows-installer
           path: dist
+      - uses: actions/download-artifact@v4
+        if: needs.mac.result == 'success'
+        with:
+          name: mac-installer
+          path: mac-dist
       - name: Build TalkToMe.zip
         run: |
           mkdir -p dist/TalkToMe
@@ -56,4 +71,11 @@ jobs:
           gh release create "${{ needs.check.outputs.tag }}" dist/TalkToMe-Setup.exe dist/TalkToMe-Update.exe \
             dist/SHA256SUMS.txt dist/TalkToMe.zip --target "$GITHUB_SHA" \
             --title "Talk To Me ${{ needs.check.outputs.tag }}" --notes "$(git log -1 --format=%B)"
+          # The Mac app looks for VERSION-mac, so it's only there when the Mac installer is too.
+          if [ -f mac-dist/TalkToMe-Mac.dmg ]; then
+            gh release upload "${{ needs.check.outputs.tag }}" mac-dist/TalkToMe-Mac.dmg mac-dist/TalkToMe-Mac.dmg.sha256
+            gh release upload "${{ needs.check.outputs.tag }}" mac-dist/VERSION-mac
+          else
+            echo "::warning::No Mac installer in this release (the Mac build failed)"
+          fi
           gh release upload "${{ needs.check.outputs.tag }}" VERSION

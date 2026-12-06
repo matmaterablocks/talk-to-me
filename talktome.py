@@ -2791,7 +2791,7 @@ class App:
         return "\\" in name or "/" in name
 
     def _icon_image(self):
-        """Rose magenta mic, stand matched to the taskbar; a lightning bolt in Fast mode, a green
+        """Coral orange mic, stand matched to the taskbar; a lightning bolt in Fast mode, a green
         sound-wave badge with your voice-trained model."""
         self._light = light = light_taskbar()
         badge = "fast" if self._is_fast() else "voice" if self._is_my_voice() else None

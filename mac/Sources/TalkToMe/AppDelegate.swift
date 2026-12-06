@@ -1,0 +1,528 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+import TalkToMeCore
+
+/// The menu bar app: talk keys -> microphone -> Whisper -> text rules -> paste.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let settings = Settings(folder: Paths.data)
+    lazy var lists = PersonalLists(folder: Paths.data, starterWords: settings.strings("vocabulary"),
+                                   maxHintChars: Int(settings.double("max_hint_chars")))
+    let transcriber = Transcriber()
+    let recorder = Recorder()
+    let hotkey = Hotkey()
+    let pill = Pill()
+    let scratch = Scratchpad()
+    let setup = Onboarding()
+    lazy var updater = Updater(repo: settings.string("update_repo"))
+    var statusItem: NSStatusItem!
+
+    // The take in progress.
+    private var session = 0
+    private var recording = false
+    private var latched = false          // tap-to-toggle: listening after the keys were let go
+    private var toScratch = false
+    private var pressedAt = Date()
+    private var frontApp: pid_t?
+    private var latchLimit: Task<Void, Never>?
+    private var work: Task<Void, Never>?  // takes are turned into text one at a time, in order
+    private var lastText: String?
+    private var loadingAccurate = false
+
+    var fastModel: String { settings.string("fast_model") }
+    var accurateModel: String { settings.string("accurate_model") }
+    var isFast: Bool { settings.string("speed") != "accurate" }
+
+    // ---------------------------------------------------------------- Start
+    func applicationDidFinishLaunching(_ note: Notification) {
+        Log.info("Talk To Me \(Paths.version) for Mac starting (macOS \(ProcessInfo.processInfo.operatingSystemVersionString))")
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        refreshIcon()
+
+        pill.enabled = settings.bool("show_overlay")
+        recorder.prerollSamples = AudioMath.sampleRate * Int(settings.double("preroll_ms")) / 1000
+        recorder.keepReady = settings.bool("keep_mic_ready") && Recorder.permission == .authorized
+
+        hotkey.combo = Hotkey.Combo(rawValue: settings.string("hotkey")) ?? .ctrlOption
+        hotkey.onPress = { [weak self] f in self?.pressed(f) }
+        hotkey.onRelease = { [weak self] in self?.released() }
+        hotkey.onOtherKey = { [weak self] in self?.otherKey() }
+        hotkey.onShift = { [weak self] in self?.shiftWhileHeld() }
+        hotkey.onCommand = { [weak self] in self?.commandWhileHeld() }
+        hotkey.start()
+        NotificationCenter.default.addObserver(forName: .ttmTrustChanged, object: nil, queue: .main) { [weak self] _ in
+            // Key watching only works once Accessibility is on, so start it again then.
+            MainActor.assumeIsolated {
+                Log.info("Accessibility permission: \(Hotkey.trusted)")
+                self?.hotkey.start()
+            }
+        }
+        setup.model.hotkeyLabel = hotkey.combo.label
+        setup.model.usesFn = hotkey.combo == .fn
+
+        if !settings.bool("onboarded") || Recorder.permission != .authorized || !Hotkey.trusted {
+            setup.show()
+        }
+        loadModels()
+        if settings.bool("check_updates") {
+            updater.onChange = { [weak self] in
+                self?.refreshIcon()
+                if let n = self?.updater.newer {
+                    self?.pill.flash("Talk To Me \(n) is available (menu bar icon)", Brand.sky, "\u{21BB}", seconds: 4)
+                }
+            }
+            updater.start()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setup.show()  // opening the app again while it runs brings up Setup
+        return true
+    }
+
+    private func loadModels() {
+        let fast = fastModel
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.transcriber.load(fast) { p in
+                    Task { @MainActor in self.setup.model.modelProgress = p }
+                }
+                await MainActor.run {
+                    self.setup.model.modelReady = true
+                    self.setup.model.modelError = nil
+                    if !self.settings.bool("onboarded") && self.setup.model.allSet { self.settings["onboarded"] = true }
+                    self.refreshIcon()
+                }
+                if !self.isFast { await self.loadAccurate(announce: false) }
+            } catch {
+                Log.error("Couldn't load \(fast): \(error.localizedDescription)")
+                await MainActor.run {
+                    self.setup.model.modelError = error.localizedDescription
+                    self.pill.flash("Speech model didn't download. Check the internet and reopen Talk To Me.",
+                                    Brand.amber, "!", seconds: 6)
+                }
+            }
+        }
+    }
+
+    private func loadAccurate(announce: Bool) async {
+        let name = accurateModel
+        if await transcriber.isLoaded(name) { return }
+        await MainActor.run {
+            loadingAccurate = true
+            if announce {
+                let first = !Transcriber.isDownloaded(name)
+                pill.flash(first ? "Getting Accurate ready (one-time 630 MB download). Fast works meanwhile."
+                                 : "Loading Accurate...", Brand.amber, "\u{2193}", seconds: 4)
+            }
+        }
+        do {
+            try await transcriber.load(name)
+            await MainActor.run {
+                loadingAccurate = false
+                if announce { pill.flash("Accurate mode ready", Brand.rose, "\u{25CF}") }
+            }
+        } catch {
+            Log.error("Couldn't load \(name): \(error.localizedDescription)")
+            await MainActor.run {
+                loadingAccurate = false
+                pill.flash("Accurate model didn't load; staying on Fast", Brand.amber, "!", seconds: 4)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Talk keys
+    private func listeningStyle() -> (Color, String) {
+        if toScratch { return (Brand.green, "\u{270E}") }
+        return isFast ? (Brand.bolt, "\u{26A1}") : (Brand.rose, "\u{25CF}")
+    }
+
+    private func pressed(_ flags: NSEvent.ModifierFlags) {
+        if latched {
+            // Tap to toggle: the second tap ends the take.
+            latched = false
+            latchLimit?.cancel()
+            finish(session)
+            return
+        }
+        if flags.contains(.shift) { shiftWhileHeld(); return }
+        guard Recorder.permission == .authorized else { setup.show(); return }
+        guard setup.model.modelReady else {
+            pill.flash("Getting the speech model ready...", Brand.amber, "\u{2193}")
+            return
+        }
+        session += 1
+        pressedAt = Date()
+        toScratch = flags.contains(.command) && hotkey.combo != .rightCommand
+        frontApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        do {
+            try recorder.begin()
+        } catch {
+            Log.error("Microphone: \(error.localizedDescription)")
+            pill.flash("No microphone found", Brand.amber, "!", seconds: 3)
+            return
+        }
+        recording = true
+        let (c, s) = listeningStyle()
+        pill.show(toScratch ? "Listening \u{2192} scratchpad" : "Listening", c, s)
+    }
+
+    private func released() {
+        guard recording, !latched else { return }
+        let held = Date().timeIntervalSince(pressedAt)
+        if held < settings.double("min_hold_seconds") || (settings.bool("tap_to_toggle") && held < settings.double("tap_max_seconds")) {
+            if settings.bool("tap_to_toggle") && held < settings.double("tap_max_seconds") {
+                latched = true
+                let (c, s) = listeningStyle()
+                pill.show("Listening \u{2014} tap again to stop", c, s)
+                let s0 = session
+                let limit = settings.double("tap_limit_seconds")
+                latchLimit?.cancel()
+                latchLimit = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+                    guard let self, !Task.isCancelled, self.latched, self.session == s0 else { return }
+                    self.latched = false
+                    Log.info("Tapped-on take reached the time limit")
+                    self.finish(s0)
+                }
+                return
+            }
+            cancel()  // too short to be speech
+            return
+        }
+        finish(session)
+    }
+
+    /// A normal key while the talk keys are held: it was a shortcut (like Control-Option-arrow).
+    /// After a second of talking, though, keep the words: they go to the scratchpad instead of being lost.
+    private func otherKey() {
+        guard recording, !latched else { return }
+        if Date().timeIntervalSince(pressedAt) > 1.0 {
+            toScratch = true
+            finish(session, tail: false)
+        } else {
+            cancel()
+        }
+    }
+
+    private func shiftWhileHeld() {
+        if recording && !latched { cancel() }
+        setSpeed(isFast ? "accurate" : "fast")
+    }
+
+    private func commandWhileHeld() {
+        guard recording, !latched, !toScratch else { return }
+        toScratch = true
+        let (c, s) = listeningStyle()
+        pill.show("Listening \u{2192} scratchpad", c, s)
+    }
+
+    private func cancel() {
+        recording = false
+        latched = false
+        _ = recorder.end()
+        pill.hide()
+    }
+
+    // ---------------------------------------------------------------- Turning a take into text
+    private func finish(_ s: Int, tail: Bool = true) {
+        guard recording, s == session else { return }
+        recording = false
+        let tRelease = Date()
+        let tailMs = tail ? settings.double("release_tail_ms") : 0
+        let smart = settings.bool("release_tail_smart")
+        let scratchTake = toScratch
+        let target = frontApp
+        let prior = work
+        let opts = settings.textOptions
+        let fast = fastModel, accurate = accurateModel
+        let useFast = isFast
+        let fullAccurate = settings.bool("full_accurate")
+        let shortSeconds = settings.double("accurate_short_seconds")
+        let language = settings.string("language")
+        let guardPaste = settings.bool("paste_guard")
+        let trailingSpace = settings.bool("add_trailing_space")
+        pill.show("Transcribing", Brand.blue, "\u{25CF}")
+
+        work = Task { [weak self] in
+            guard let self else { return }
+            // Release tail: people let go before the last word is quite finished, so keep listening a moment.
+            // Smart tail: skip that wait when you'd already stopped talking.
+            var skipped = false
+            if tailMs > 0 {
+                let first = min(80.0, tailMs)
+                try? await Task.sleep(nanoseconds: UInt64(first * 1_000_000))
+                if smart && AudioMath.quietAtRelease(self.recorder.snapshot()) {
+                    skipped = true
+                } else if tailMs > first {
+                    try? await Task.sleep(nanoseconds: UInt64((tailMs - first) * 1_000_000))
+                }
+            }
+            let audio = self.recorder.end()
+            await prior?.value
+            let seconds = Double(audio.count) / Double(AudioMath.sampleRate)
+            if AudioMath.peak(audio) < 0.01 {
+                Log.info(String(format: "%.1f s of silence, nothing to type", seconds))
+                await MainActor.run { self.pill.hide() }
+                return
+            }
+            var model = useFast ? fast : accurate
+            if !useFast {
+                let accurateReady = await self.transcriber.isLoaded(accurate)
+                if !accurateReady || (!fullAccurate && seconds < shortSeconds) { model = fast }
+            }
+            self.lists.refresh()
+            let t0 = Date()
+            let raw: String
+            do {
+                raw = try await self.transcriber.transcribe(audio, model: model, hint: self.lists.hint, language: language)
+            } catch {
+                Log.error("Transcribing failed: \(error.localizedDescription)")
+                await MainActor.run { self.pill.flash("Couldn't transcribe that", Brand.amber, "!", seconds: 2.5) }
+                return
+            }
+            let tText = Date()
+            if TextPipeline.isJunk(raw, seconds: seconds, hint: self.lists.hint) {
+                Log.info(String(format: "%.1f s audio: nothing heard", seconds))
+                await MainActor.run { self.pill.hide() }
+                return
+            }
+            let out = TextPipeline.process(raw, opts, fix: self.lists.fix)
+            guard !out.text.isEmpty else {
+                await MainActor.run { self.pill.hide() }
+                return
+            }
+            await MainActor.run {
+                self.lastText = out.text
+                let switched = guardPaste && target != nil
+                    && NSWorkspace.shared.frontmostApplication?.processIdentifier != target
+                var how = "pasted"
+                if scratchTake {
+                    self.scratch.append(out.text)
+                    self.pill.flash("Added to the scratchpad", Brand.green, "\u{270E}", seconds: 1.2)
+                    how = "scratchpad"
+                } else if switched {
+                    self.scratch.append(out.text)
+                    self.pill.flash("You switched apps, so it's in the scratchpad", Brand.green, "\u{270E}", seconds: 2.5)
+                    how = "scratchpad (switched apps)"
+                } else {
+                    var text = out.text
+                    if trailingSpace && !text.hasSuffix("\n") && !text.hasSuffix(" ") { text += " " }
+                    if Paster.paste(text, html: out.html) {
+                        self.pill.hide()
+                    } else {
+                        self.pill.flash("Copied. Press \u{2318}V to paste (turn on Accessibility to paste for you)",
+                                        Brand.amber, "!", seconds: 4)
+                        how = "clipboard (no Accessibility)"
+                    }
+                }
+                // Timings only; what you said is never written down.
+                Log.info(String(format: "%.1f s audio (%@%@) -> text %.2f s after release (whisper %.2f s), %d chars, %@",
+                                seconds, model, skipped ? ", tail skipped" : "", tText.timeIntervalSince(tRelease),
+                                tText.timeIntervalSince(t0), out.text.count, how))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Speed
+    private func setSpeed(_ speed: String) {
+        settings["speed"] = speed
+        refreshIcon()
+        if speed == "fast" {
+            pill.flash("Fast mode", Brand.bolt, "\u{26A1}")
+        } else {
+            Task { [weak self] in
+                guard let self else { return }
+                if await self.transcriber.isLoaded(self.accurateModel) {
+                    await MainActor.run { self.pill.flash("Accurate mode", Brand.rose, "\u{25CF}") }
+                } else {
+                    await self.loadAccurate(announce: true)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Menu bar
+    func refreshIcon() {
+        guard let button = statusItem?.button else { return }
+        let symbol = updater.newer != nil ? "mic.badge.plus" : "mic.fill"
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Talk To Me")
+        img?.isTemplate = true
+        button.image = img
+        button.title = isFast ? "\u{26A1}" : ""
+        button.imagePosition = .imageLeading
+        button.toolTip = "Talk To Me \(Paths.version): hold \(hotkey.combo.short) to talk"
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let head = NSMenuItem(title: setup.model.modelReady ? "Hold \(hotkey.combo.short), talk, let go"
+                                                            : "Getting the speech model ready...", action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        menu.addItem(head)
+        if Recorder.permission != .authorized || !Hotkey.trusted {
+            menu.addItem(item("Finish setup (permissions needed)...") { [weak self] in self?.setup.show() })
+        }
+        if let n = updater.newer {
+            menu.addItem(item("Download version \(n)...") { [weak self] in self?.updater.download() })
+        }
+        menu.addItem(.separator())
+
+        menu.addItem(check("Fast", isFast) { [weak self] in self?.setSpeed("fast") })
+        menu.addItem(check(loadingAccurate ? "Accurate (getting ready...)" : "Accurate", !isFast) { [weak self] in
+            self?.setSpeed("accurate")
+        })
+        let hint = NSMenuItem(title: "Add Shift while holding to switch", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        menu.addItem(hint)
+        menu.addItem(.separator())
+
+        menu.addItem(item("Open scratchpad") { [weak self] in self?.scratch.show() })
+        menu.addItem(item("Fix a word...") { [weak self] in
+            guard let self else { return }
+            FixWord.ask(lists: self.lists, lastText: self.lastText)
+        })
+        menu.addItem(item("My word list...") { [weak self] in
+            guard let self else { return }
+            NSWorkspace.shared.open(self.lists.wordsURL)
+        })
+        menu.addItem(item("My fixes...") { [weak self] in
+            guard let self else { return }
+            NSWorkspace.shared.open(self.lists.fixesURL)
+        })
+
+        let keys = NSMenu()
+        for c in Hotkey.Combo.allCases {
+            keys.addItem(check(c.label, hotkey.combo == c) { [weak self] in self?.setHotkey(c) })
+        }
+        menu.addItem(submenu("Talk keys", keys))
+
+        let more = NSMenu()
+        more.addItem(toggle("Full accurate (never use Fast for short phrases)", "full_accurate"))
+        more.addItem(toggle("Tap to toggle (tap to start, tap to stop)", "tap_to_toggle"))
+        more.addItem(toggle("Catch first words (keeps the mic on)", "keep_mic_ready") { [weak self] on in
+            self?.recorder.keepReady = on
+        })
+        more.addItem(check("Catch last words", settings.double("release_tail_ms") > 0) { [weak self] in
+            guard let self else { return }
+            self.settings["release_tail_ms"] = self.settings.double("release_tail_ms") > 0 ? 0 : 200
+        })
+        more.addItem(toggle("Paste only into the app I started in", "paste_guard"))
+        more.addItem(.separator())
+        more.addItem(toggle("Voice formatting (lists, bold)", "voice_formatting"))
+        more.addItem(toggle("Voice punctuation (\"comma\", \"open paren\")", "voice_punctuation"))
+        more.addItem(toggle("Remove um and uh", "remove_fillers"))
+        more.addItem(toggle("Rich text lists in Mail, Pages, Docs", "rich_paste"))
+        more.addItem(toggle("Show the Listening pill", "show_overlay") { [weak self] on in self?.pill.enabled = on })
+        more.addItem(.separator())
+        more.addItem(check("Open at login", SMAppService.mainApp.status == .enabled) { [weak self] in
+            do {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+            } catch {
+                Log.warn("Open at login: \(error.localizedDescription)")
+                self?.pill.flash("Couldn't change Open at login", Brand.amber, "!", seconds: 2.5)
+            }
+        })
+        more.addItem(toggle("Check for updates", "check_updates"))
+        more.addItem(item("Setup and permissions...") { [weak self] in self?.setup.show() })
+        more.addItem(item("Show log file") { NSWorkspace.shared.activateFileViewerSelecting([Log.url]) })
+        menu.addItem(submenu("More settings", more))
+
+        let voice = NSMenu()
+        for (say, does) in Self.voiceHints {
+            let i = NSMenuItem(title: "\(say)  \u{2192}  \(does)", action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            voice.addItem(i)
+        }
+        menu.addItem(submenu("Voice commands", voice))
+        menu.addItem(.separator())
+        menu.addItem(item("Check for updates") { [weak self] in
+            guard let self else { return }
+            self.pill.flash("Checking for updates...", Brand.sky, "\u{21BB}", seconds: 15)
+            self.updater.check(manual: true) { latest in
+                if latest == nil {
+                    self.pill.flash("Couldn't reach the update server", Brand.amber, "!", seconds: 3)
+                } else if let n = self.updater.newer {
+                    self.pill.flash("Version \(n) is available", Brand.sky, "\u{21BB}", seconds: 3)
+                    self.updater.download()
+                } else {
+                    self.pill.flash("Talk To Me is up to date (version \(Paths.version))", Brand.green, "\u{2713}", seconds: 2.5)
+                }
+            }
+        })
+        let about = NSMenuItem(title: "Talk To Me \(Paths.version)", action: nil, keyEquivalent: "")
+        about.isEnabled = false
+        menu.addItem(about)
+        menu.addItem(item("Quit Talk To Me") { NSApp.terminate(nil) })
+    }
+
+    static let voiceHints: [(String, String)] = [
+        ("\"new line\" / \"new paragraph\"", "line breaks"),
+        ("\"bullet list\" ... \"end list\"", "bulleted list"),
+        ("\"bullet\" before each item", "one bullet per item"),
+        ("\"numbered list\" ... \"end list\"", "1. 2. 3. list"),
+        ("\"first\" ... \"second\" ... \"third\"", "1. 2. 3. list"),
+        ("\"bold\" ... \"end bold\"", "bold text"),
+        ("\"open paren\" ... \"close paren\"", "( )"),
+        ("\"open quote\" ... \"close quote\"", "\" \""),
+        ("\"semicolon\" / \"colon\"", "; :"),
+        ("\"dash\" / \"hyphen\"", "\u{2014} -"),
+        ("\"question mark\" / \"comma\" / \"period\"", "? , ."),
+    ]
+
+    private func setHotkey(_ c: Hotkey.Combo) {
+        settings["hotkey"] = c.rawValue
+        hotkey.combo = c
+        hotkey.start()
+        setup.model.hotkeyLabel = c.label
+        setup.model.usesFn = c == .fn
+        refreshIcon()
+        pill.flash("Hold \(c.short) to talk", Brand.rose, "\u{25CF}", seconds: 2.5)
+        if c == .fn { setup.show() }  // explains the one System Settings change Fn needs
+    }
+
+    // Menu helpers. Each item runs a closure.
+    private final class Action: NSObject {
+        let run: @MainActor () -> Void
+        init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+        @objc func fire() { MainActor.assumeIsolated { run() } }
+    }
+
+    private func item(_ title: String, _ run: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let a = Action(run)
+        let i = NSMenuItem(title: title, action: #selector(Action.fire), keyEquivalent: "")
+        i.target = a
+        i.representedObject = a  // keeps the action alive as long as the item
+        return i
+    }
+
+    private func check(_ title: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let i = item(title, run)
+        i.state = on ? .on : .off
+        return i
+    }
+
+    private func toggle(_ title: String, _ key: String, _ then: (@MainActor (Bool) -> Void)? = nil) -> NSMenuItem {
+        check(title, settings.bool(key)) { [weak self] in
+            guard let self else { return }
+            let on = !self.settings.bool(key)
+            self.settings[key] = on
+            then?(on)
+        }
+    }
+
+    private func submenu(_ title: String, _ sub: NSMenu) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        i.submenu = sub
+        return i
+    }
+}

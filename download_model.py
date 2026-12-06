@@ -20,7 +20,7 @@ if "--cpu" in sys.argv and readable and "speed_presets" not in cfg:
     p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     print("No NVIDIA GPU: set up to run on the CPU with small.en (Accurate) and base.en (Fast).", flush=True)
 
-names = [cfg.get("model", "large-v3-turbo")]
+names = [cfg.get("model", "small.en")]
 presets = cfg.get("speed_presets")
 names += list(presets.values()) if isinstance(presets, dict) else ["large-v3-turbo", "small.en"]
 if cfg.get("device", "auto") != "cpu":

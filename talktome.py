@@ -56,6 +56,9 @@ DEFAULT_CONFIG = {
     "device": "auto",            # "auto", "cuda" or "cpu"
     # "auto" -> int8_float16 on GPU (4x faster than float16 on a T1200), int8 on CPU.
     "compute_type": "auto",
+    # CPU threads for transcription when there's no NVIDIA GPU. 0 = one per physical core (measured on a 6-core
+    # laptop: ~20% faster than the library default of 4; using every logical core was slower).
+    "cpu_threads": 0,
     "language": "en",
     # Starter words for your personal word list. The list itself lives in words.txt next to the app
     # (tray: My word list). This is only used to create words.txt the first time.
@@ -1240,6 +1243,25 @@ def model_path(name: str) -> str:
     return str(local)
 
 
+def physical_cores() -> int:
+    """Physical CPU cores (hyperthreads not counted), from Windows. Falls back to half the logical count."""
+    try:
+        k32 = ctypes.windll.kernel32
+        size = wintypes.DWORD(0)
+        k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))  # RelationProcessorCore = 0
+        buf = ctypes.create_string_buffer(size.value)
+        if k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(size)):
+            n, off = 0, 0
+            while off < size.value:
+                n += 1
+                off += int.from_bytes(buf.raw[off + 4:off + 8], "little")  # each record's Size field
+            if n:
+                return n
+    except Exception:
+        pass
+    return max(1, (os.cpu_count() or 8) // 2)
+
+
 class Transcriber:
     def __init__(self) -> None:
         self.lock = threading.Lock()   # one GPU job at a time
@@ -1264,13 +1286,17 @@ class Transcriber:
             try:
                 t0 = time.perf_counter()
                 path = model_path(name)
+                extra = {}
+                if dev == "cpu":
+                    extra["cpu_threads"] = int(CFG.get("cpu_threads") or 0) or physical_cores()
                 try:  # use the cached copy so startup needs no network
-                    model = WhisperModel(path, device=dev, compute_type=ct, local_files_only=True)
+                    model = WhisperModel(path, device=dev, compute_type=ct, local_files_only=True, **extra)
                 except Exception:
-                    model = WhisperModel(path, device=dev, compute_type=ct)
+                    model = WhisperModel(path, device=dev, compute_type=ct, **extra)
                 # Warm up so the first real dictation is fast.
                 model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language=CFG["language"], beam_size=1)
-                log.info("Loaded %s on %s/%s in %.1fs", name, dev, ct, time.perf_counter() - t0)
+                log.info("Loaded %s on %s/%s%s in %.1fs", name, dev, ct,
+                         f" ({extra['cpu_threads']} threads)" if extra else "", time.perf_counter() - t0)
                 return model, dev
             except Exception as e:
                 last = e

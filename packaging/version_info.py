@@ -1,4 +1,5 @@
 """Writes packaging/version_info.txt (the Details tab of TalkToMe.exe's Properties) from VERSION."""
+# FileDescription is the name Windows shows for the app (microphone privacy list, Task Manager).
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -10,7 +11,7 @@ nums = (tuple(int(p) for p in v.split(".")) + (0, 0, 0, 0))[:4]
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Talk To Me'),
-      StringStruct('FileDescription', 'Talk To Me')  # the name Windows shows for the microphone,
+      StringStruct('FileDescription', 'Talk To Me'),
       StringStruct('FileVersion', '{v}'),
       StringStruct('InternalName', 'TalkToMe'),
       StringStruct('OriginalFilename', 'TalkToMe.exe'),

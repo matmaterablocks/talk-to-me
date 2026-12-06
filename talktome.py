@@ -46,9 +46,9 @@ DEFAULT_CONFIG = {
     # Keys you hold together to talk. Names as the `keyboard` library reports them,
     # without "left"/"right". Examples: ["ctrl", "windows"], ["ctrl", "alt"], ["right ctrl"].
     "hotkey": ["ctrl", "windows"],
-    # faster-whisper model. "large-v3-turbo" is accurate and fast on a GPU.
-    # Smaller/faster: "distil-large-v3", "small.en", "base.en".
-    "model": "large-v3-turbo",
+    # faster-whisper model. New installs start on Fast ("small.en", ~0.5 s after you let go on a GPU);
+    # "large-v3-turbo" is Accurate (~1.5 s). Switch any time with Ctrl+Win+Shift or the tray's Speed menu.
+    "model": "small.en",
     "device": "auto",            # "auto", "cuda" or "cpu"
     # "auto" -> int8_float16 on GPU (4x faster than float16 on a T1200), int8 on CPU.
     "compute_type": "auto",
@@ -1420,15 +1420,44 @@ class Overlay:
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)
         self.hwnd = hwnd
+        # Tk can only be touched from its own thread, so other threads queue requests. Polling alone made the
+        # Listening pill wait for the next poll: 20 ms on average, up to ~40 ms (Windows timers tick every
+        # 15.6 ms, so a shorter poll doesn't help). A <<Wake>> event makes Tk handle the queue at once
+        # (measured on the T1200 laptop: queue -> window shown 21 ms -> 5 ms median). A small helper thread sends
+        # it, so the keyboard thread never waits on Tk. The 30 ms poll stays as a backstop.
+        self.root.bind("<<Wake>>", lambda e: self._drain())
+        self._wake_evt = threading.Event()
+        self._loop_running = False
+        self.root.after(0, self._mark_running)
+        threading.Thread(target=self._waker, daemon=True).start()
         self.root.after(30, self._poll)
 
-    def show(self, text: str, color: str = "#e5484d", symbol: str = "\u25CF") -> None:
-        self.q.put((text, color, symbol))
+    def _mark_running(self) -> None:
+        self._loop_running = True
+
+    def _waker(self) -> None:
+        while True:
+            self._wake_evt.wait()
+            self._wake_evt.clear()
+            if self._loop_running:  # before mainloop, a call from another thread would block for a second
+                try:
+                    self.root.event_generate("<<Wake>>", when="tail")
+                except Exception:
+                    pass  # the poll picks it up
+
+    def show(self, text: str, color: str = "#e5484d", symbol: str = "\u25CF", t0: float = 0.0) -> None:
+        self.q.put((text, color, symbol, t0))
+        self._wake_evt.set()
 
     def hide(self) -> None:
         self.q.put(None)
+        self._wake_evt.set()
 
     def _poll(self) -> None:
+        self._drain()
+        self.root.after(30, self._poll)
+
+    def _drain(self) -> None:
         try:
             while True:
                 item = self.q.get_nowait()
@@ -1441,7 +1470,7 @@ class Overlay:
                 if item is None:
                     self.win.withdraw()
                     continue
-                text, color, symbol = item
+                text, color, symbol, t0 = item
                 self.label.configure(text=f"{symbol}  {text}", fg=color)
                 self.win.update_idletasks()
                 w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
@@ -1455,9 +1484,10 @@ class Overlay:
                 self.win.geometry(f"+{x}+{y}")
                 user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
                 user32.SetWindowPos(self.hwnd, -1, x, y, 0, 0, 0x0001 | 0x0010)  # topmost at x,y, no size/activate
+                if t0 and (ms := (time.perf_counter() - t0) * 1000) > 50:
+                    log.info("Listening pill was slow: shown %.0f ms after the hotkey.", ms)
         except queue.Empty:
             pass
-        self.root.after(30, self._poll)
 
     def run(self) -> None:
         self.root.mainloop()
@@ -1468,6 +1498,7 @@ class Overlay:
 
     def call(self, fn) -> None:
         self.q.put(("__call__", fn))
+        self._wake_evt.set()
 
     def scratch_append(self, text: str) -> None:
         self.call(lambda: self._scratch().append(text))
@@ -2045,8 +2076,15 @@ class App:
                 self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
             if not self.active and self._combo_held():
                 self.active, self.cancelled, self.toggled, self.to_scratch = True, False, False, False
-                self.t_start = time.perf_counter()
-                self.recorder.start()
+                self.t_start = t0 = time.perf_counter()
+                self.recorder.start()  # copies the pre-roll out of the always-running ring buffer: microseconds
+                # Pill first, everything else after, so nothing sits between your keypress and the pill.
+                if self._is_fast():
+                    self.overlay.show("Listening", symbol="\u26A1", t0=t0)  # lightning bolt in Fast mode
+                elif self._is_my_voice():
+                    self.overlay.show("Listening", "#22c55e", "\u2605", t0=t0)  # green star: voice-trained model
+                else:
+                    self.overlay.show("Listening", t0=t0)
                 self.session += 1
                 self.committed = 0
                 self.partials[self.session] = []
@@ -2056,12 +2094,6 @@ class App:
                                  args=(lambda: self.active and self.session == session,)).start()
                 if any("windows" in p for p in self.hotkey):
                     tap(VK_MASK)  # stops Windows opening the Start menu on release
-                if self._is_fast():
-                    self.overlay.show("Listening", symbol="\u26A1")  # lightning bolt in Fast mode
-                elif self._is_my_voice():
-                    self.overlay.show("Listening", "#22c55e", "\u2605")  # green star: your voice-trained model
-                else:
-                    self.overlay.show("Listening")
                 if CFG["shortcut_hints"]:
                     self.overlay.show_hints(self._hint_sections(), CFG["hints_delay_ms"])
                 if any("shift" in n for n in self.down):
@@ -2385,48 +2417,63 @@ class App:
                                     checked=lambda i: CFG.get(key) == value, radio=True)
 
         hk = " + ".join(k.title() for k in self.hotkey)
+        # Kept short for someone new: the everyday items on top, every tuning knob under More settings.
+        # Train on my voice moves up to the top once you've started training.
+        training_started = lambda i: bool(CFG["save_for_training"] or TRAINING.count)  # noqa: E731
+        train_menu = pystray.Menu(
+            pystray.MenuItem(lambda i: TRAINING.status, None, enabled=False),
+            pystray.MenuItem("Read aloud (a few minutes a day)...", lambda icon, item: self._open_reader()),
+            pystray.MenuItem("Save my dictations for training", lambda icon, item: self._toggle_setting("save_for_training"),
+                             checked=lambda i: CFG["save_for_training"]),
+            pystray.MenuItem("Daily reminder", lambda icon, item: self._toggle_setting("training_reminder"),
+                             checked=lambda i: CFG["training_reminder"]),
+            pystray.MenuItem("Open training folder", lambda icon, item: self._open_training_folder()))
         menu = pystray.Menu(
             pystray.MenuItem(f"Hold {hk} to talk", None, enabled=False),
             pystray.MenuItem("Speed (Ctrl+Win+Shift)", pystray.Menu(*(speed_item(l, m) for l, m in SPEED_PRESETS))),
             pystray.MenuItem("Paused", toggle, checked=lambda i: self.paused),
-            pystray.MenuItem("Settings (restart to apply)", open_config),
-            pystray.MenuItem("Voice formatting (bullets, bold)", lambda icon, item: self._toggle_setting("voice_formatting"),
-                             checked=lambda i: CFG["voice_formatting"]),
-            pystray.MenuItem("Spoken punctuation (semicolon, parentheses)",
-                             lambda icon, item: self._toggle_setting("voice_punctuation"),
-                             checked=lambda i: CFG["voice_punctuation"]),
-            pystray.MenuItem("Auto lists from first, second, third",
-                             lambda icon, item: self._toggle_setting("auto_numbered_lists"),
-                             checked=lambda i: CFG["auto_numbered_lists"]),
-            pystray.MenuItem("Voice commands", pystray.Menu(*(
-                pystray.MenuItem(f"{k}  \u2192  {a}", None, enabled=False) for k, a, _ in VOICE_HINTS))),
-            pystray.MenuItem("Live preview while talking", lambda icon, item: self._toggle_setting("live_preview"),
-                             checked=lambda i: CFG["live_preview"]),
-            pystray.MenuItem("Catch clipped words", pystray.Menu(
-                pystray.MenuItem("Listen after release (adds this much wait)", None, enabled=False),
-                *(choice_item("release_tail_ms", ms, label) for ms, label in (
-                    (0, "Off (stop at once)"), (100, "100 ms"), (200, "200 ms (default)"),
-                    (300, "300 ms"), (500, "500 ms"))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Voice commands", pystray.Menu(
+                pystray.MenuItem("Voice formatting (bullets, bold)",
+                                 lambda icon, item: self._toggle_setting("voice_formatting"),
+                                 checked=lambda i: CFG["voice_formatting"]),
+                pystray.MenuItem("Spoken punctuation (semicolon, parentheses)",
+                                 lambda icon, item: self._toggle_setting("voice_punctuation"),
+                                 checked=lambda i: CFG["voice_punctuation"]),
+                pystray.MenuItem("Auto lists from first, second, third",
+                                 lambda icon, item: self._toggle_setting("auto_numbered_lists"),
+                                 checked=lambda i: CFG["auto_numbered_lists"]),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Keep audio from before the press (no wait)", None, enabled=False),
-                *(choice_item("preroll_ms", ms, label) for ms, label in (
-                    (0, "Off"), (250, "250 ms"), (400, "400 ms (default)"), (600, "600 ms"), (1000, "1 second"))))),
-            pystray.MenuItem("Shortcut hints while holding", lambda icon, item: self._toggle_setting("shortcut_hints"),
-                             checked=lambda i: CFG["shortcut_hints"]),
-            pystray.MenuItem("Scratchpad (hold Ctrl+Win+Alt)", lambda icon, item: self.overlay.scratch_show()),
+                pystray.MenuItem("What you can say:", None, enabled=False),
+                *(pystray.MenuItem(f"{k}  \u2192  {a}", None, enabled=False) for k, a, _ in VOICE_HINTS))),
             pystray.MenuItem("Fix a word...", lambda icon, item: self.overlay.fix_show(self.last_text)),
             pystray.MenuItem("My words", pystray.Menu(
                 pystray.MenuItem("Edit word list (names, jargon)", lambda icon, item: os.startfile(WORDS_PATH)),
                 pystray.MenuItem("Edit auto-fixes", lambda icon, item: os.startfile(FIXES_PATH)))),
-            pystray.MenuItem("Train on my voice", pystray.Menu(
-                pystray.MenuItem(lambda i: TRAINING.status, None, enabled=False),
-                pystray.MenuItem("Read aloud (a few minutes a day)...", lambda icon, item: self._open_reader()),
-                pystray.MenuItem("Save my dictations for training", lambda icon, item: self._toggle_setting("save_for_training"),
-                                 checked=lambda i: CFG["save_for_training"]),
-                pystray.MenuItem("Daily reminder", lambda icon, item: self._toggle_setting("training_reminder"),
-                                 checked=lambda i: CFG["training_reminder"]),
-                pystray.MenuItem("Open training folder", lambda icon, item: self._open_training_folder()))),
-            pystray.MenuItem("Log", open_log),
+            pystray.MenuItem("Scratchpad (hold Ctrl+Win+Alt)", lambda icon, item: self.overlay.scratch_show()),
+            pystray.MenuItem("Train on my voice", train_menu, visible=training_started),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("More settings", pystray.Menu(
+                pystray.MenuItem("Catch clipped words", pystray.Menu(
+                    pystray.MenuItem("Listen after release (adds this much wait)", None, enabled=False),
+                    *(choice_item("release_tail_ms", ms, label) for ms, label in (
+                        (0, "Off (stop at once)"), (100, "100 ms"), (200, "200 ms (default)"),
+                        (300, "300 ms"), (500, "500 ms"))),
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem("Keep audio from before the press (no wait)", None, enabled=False),
+                    *(choice_item("preroll_ms", ms, label) for ms, label in (
+                        (0, "Off"), (250, "250 ms"), (400, "400 ms (default)"), (600, "600 ms"), (1000, "1 second"))))),
+                pystray.MenuItem("Shortcut hints while holding", lambda icon, item: self._toggle_setting("shortcut_hints"),
+                                 checked=lambda i: CFG["shortcut_hints"]),
+                pystray.MenuItem("Live preview while talking (can slow the paste)",
+                                 lambda icon, item: self._toggle_setting("live_preview"),
+                                 checked=lambda i: CFG["live_preview"]),
+                pystray.MenuItem("Train on my voice", train_menu, visible=lambda i: not training_started(i)),
+                pystray.MenuItem("Install updates automatically", lambda icon, item: self._toggle_setting("auto_update"),
+                                 checked=lambda i: CFG["auto_update"], visible=update_mode() == 2),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Edit settings file (restart to apply)", open_config),
+                pystray.MenuItem("Open log", open_log))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda i: f"Restart to update to version {self.update_ready}",
                              lambda icon, item: threading.Thread(target=self._restart_for_update, daemon=True).start(),
@@ -2435,8 +2482,6 @@ class App:
                 target=self._check_updates, args=(True,), daemon=True).start(), visible=update_mode() > 0),
             pystray.MenuItem(f"Version {APP_VERSION} (updates managed by IT)", None, enabled=False,
                              visible=update_mode() == 0),
-            pystray.MenuItem("Install updates automatically", lambda icon, item: self._toggle_setting("auto_update"),
-                             checked=lambda i: CFG["auto_update"], visible=update_mode() == 2),
             pystray.MenuItem("Quit", quit_app),
         )
         self.icon = pystray.Icon(APP_NAME, self._icon_image(), "Talk To Me (Fast)" if self._is_fast() else "Talk To Me", menu)

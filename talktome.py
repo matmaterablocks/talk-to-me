@@ -1107,6 +1107,18 @@ class LLMCleaner:
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
 PILL_COLOR = "#e5484d"  # the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
+MIC_GRILLE = False       # faint lines across the tray mic so it reads as a microphone
+
+
+def light_taskbar() -> bool:
+    """True when Windows draws the taskbar light (Settings > Personalization > Colors)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return bool(winreg.QueryValueEx(k, "SystemUsesLightTheme")[0])
+    except OSError:
+        return False
 
 SPEED_PRESETS = [
     ("Accurate", "large-v3-turbo"),      # ~1.5 s after you let go
@@ -2002,6 +2014,7 @@ class App:
         keyboard.hook(self._on_key)
         self._tray()
         TRAINING.on_change = self._refresh_tray
+        threading.Thread(target=self._watch_taskbar_theme, daemon=True).start()
         threading.Thread(target=self._training_startup, daemon=True).start()
         threading.Thread(target=self._update_loop, daemon=True).start()
         log.info("Talk To Me %s ready. Hold %s to talk.", APP_VERSION, " + ".join(self.hotkey))
@@ -2717,22 +2730,23 @@ class App:
         return "\\" in name or "/" in name
 
     def _icon_image(self):
-        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
+        """Colored mic with its stand matched to the taskbar; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
         with your voice-trained model a green badge with a little sound wave."""
         img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = self._ImageDraw.Draw(img)
+        self._light = light = light_taskbar()
         d.rounded_rectangle((22, 6, 42, 38), radius=10, fill=PILL_COLOR)
-        # White stand with a black outline so it shows on both light and dark taskbars.
-        d.arc((13, 19, 51, 49), 0, 180, fill="#000000", width=7)
-        d.line((32, 47, 32, 59), fill="#000000", width=7)
-        d.line((22, 59, 42, 59), fill="#000000", width=7)
-        d.arc((14, 20, 50, 48), 0, 180, fill="white", width=4)
-        d.line((32, 48, 32, 58), fill="white", width=4)
-        d.line((23, 59, 41, 59), fill="white", width=3)
+        if MIC_GRILLE:
+            for y in (16, 22, 28):
+                d.line((26, y, 38, y), fill=(255, 255, 255, 150), width=2)
+        # Stand in the taskbar's text color: black on a light taskbar, white on a dark one.
+        stand = "#1a1a1a" if light else "white"
+        d.arc((14, 20, 50, 48), 0, 180, fill=stand, width=5)
+        d.line((32, 48, 32, 58), fill=stand, width=5)
+        d.line((22, 59, 42, 59), fill=stand, width=4)
         if self._is_fast():
             bolt = [(50, 22), (34, 44), (44, 44), (38, 61), (59, 37), (49, 37), (55, 22)]
-            d.line(bolt + [bolt[0], bolt[1]], fill="#000000", width=7, joint="curve")  # thick black stroke
-            d.polygon(bolt, fill="#000000")
+            d.line(bolt + [bolt[0], bolt[1]], fill="#ffffff" if light else "#000000", width=5, joint="curve")
             d.polygon(bolt, fill="#facc15")
         elif self._is_my_voice():
             d.ellipse((35, 30, 63, 58), fill="#000000")
@@ -2740,6 +2754,13 @@ class App:
             for x, h in ((43, 4), (47, 8), (51, 11), (55, 6)):   # sound-wave bars
                 d.line((x, 44 - h, x, 44 + h), fill="white", width=3)
         return img
+
+    def _watch_taskbar_theme(self) -> None:
+        """Redraw the tray icon when you switch Windows between light and dark (a registry read every 5 s)."""
+        while True:
+            time.sleep(5)
+            if light_taskbar() != getattr(self, "_light", None):
+                self._refresh_tray()
 
     def _refresh_tray(self) -> None:
         icon = getattr(self, "icon", None)

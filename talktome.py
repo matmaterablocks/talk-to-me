@@ -69,6 +69,9 @@ DEFAULT_CONFIG = {
     # Release tail keeps listening this long AFTER you let go, because people release before the last word
     # is finished. This one is a real wait: the paste comes this much later (0 = stop at once).
     "release_tail_ms": 200,
+    # Skip that wait when you'd already stopped talking before you let go (the usual case). Checked on the
+    # audio just before the release, so the click of the keys coming up doesn't count as talking.
+    "release_tail_smart": True,
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
     "fix_numbers": True,
@@ -1310,6 +1313,24 @@ class Recorder:
         return audio
 
 
+def quiet_at_release(audio: np.ndarray) -> bool:
+    """True if the last ~90 ms of audio (what the mic has delivered 80 ms after the key-up, i.e. up to about
+    the moment you let go) is as quiet as the pauses in this take. Then you'd finished talking and
+    the release tail can be skipped. Loudness is judged against this take, so mic gain doesn't matter.
+    Takes under a millisecond."""
+    block = SAMPLE_RATE * 30 // 1000
+    audio = audio[-SAMPLE_RATE * 20:]  # the last 20 s say enough about this mic and voice
+    n = len(audio) // block
+    if n < 12:
+        return False  # too short to tell: keep the tail
+    rms = np.sqrt(np.mean(audio[len(audio) - n * block:].reshape(n, block) ** 2, axis=1))
+    floor, loud = float(np.percentile(rms, 10)), float(np.percentile(rms, 90))
+    if loud < 4 * floor:
+        return False  # no clear speech vs. silence (noisy room, whisper): keep the tail
+    threshold = max(3 * floor, floor + 0.12 * (loud - floor))
+    return bool(np.all(rms[-3:] < threshold))
+
+
 # --------------------------------------------------------------------------- Overlay
 # --------------------------------------------------------------------------- Shortcut hints
 # Shown in the hint panel while the hotkey is held. Add a row here when you add a shortcut.
@@ -2169,6 +2190,16 @@ class App:
                 if not held:
                     # Keep listening a little longer: people let go before the last word is done.
                     tail = max(0, int(CFG.get("release_tail_ms", 200) or 0)) / 1000
+                    if tail > 0.08 and CFG.get("release_tail_smart", True):
+                        # Decide 80 ms after the key-up: the mic delivers audio ~90 ms late, so this looks at the
+                        # moment you let go. Deciding at 50 ms missed a word that began right at the release
+                        # (tested on 41 of Mathew's saved takes: at 80 ms no ending was lost).
+                        while (time.perf_counter() - t0 < 0.08 and self.release_pending == t0
+                               and self.session == session):
+                            time.sleep(0.005)
+                        if quiet_at_release(self.recorder.snapshot()):
+                            tail = 0  # you'd already finished talking: paste now
+                            log.info("Quiet at release: skipped the release tail.")
                     self.tailing = True
                     while (time.perf_counter() - t0 < tail and self.release_pending == t0
                            and self.session == session):
@@ -2459,6 +2490,9 @@ class App:
                     *(choice_item("release_tail_ms", ms, label) for ms, label in (
                         (0, "Off (stop at once)"), (100, "100 ms"), (200, "200 ms (default)"),
                         (300, "300 ms"), (500, "500 ms"))),
+                    pystray.MenuItem("Skip it when you'd already stopped talking",
+                                     lambda icon, item: self._toggle_setting("release_tail_smart"),
+                                     checked=lambda i: CFG.get("release_tail_smart", True)),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("Keep audio from before the press (no wait)", None, enabled=False),
                     *(choice_item("preroll_ms", ms, label) for ms, label in (

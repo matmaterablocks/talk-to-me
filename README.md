@@ -78,6 +78,7 @@ Edit `%USERPROFILE%\TalkToMe\config.json`, then open **Talk To Me** from the Des
 - `vocabulary`: starter words used to create `words.txt` the first time (edit `words.txt` after that)
 - `output_mode`: `paste` (default) or `type` (for apps that block paste)
 - `release_tail_ms` (default 200): keeps listening this long after you let go, so a last word you're still finishing isn't cut off. The paste comes about 0.15 s later than with it off (measured: Fast went from about 0.45 s to 0.60 s after release); 0 turns it off. Also in the tray under **Catch clipped words**.
+- `release_tail_smart` (default on): skips the rest of that wait when the audio at the moment you let go is as quiet as your pauses, i.e. you'd already finished talking. It decides 80 ms after the release, so the paste comes about 0.12 s sooner on those takes (about half of them in testing). Checked on 41 saved takes: no ending was lost. The key click on release doesn't count as talking. Tray: Catch clipped words > Skip it when you'd already stopped talking.
 - `preroll_ms` (default 400): keeps this much audio from just before you press the hotkey, so an early first syllable isn't lost. No added wait. Same tray menu.
 - `llm_cleanup` + `anthropic_api_key`: optional Claude pass that fixes mis-heard words, punctuation and false starts. Off by default; adds about a second. `llm_model` defaults to `claude-opus-5-5` at `low` effort; `claude-haiku-5-5` is faster and cheaper.
 

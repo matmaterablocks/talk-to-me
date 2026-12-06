@@ -1107,7 +1107,7 @@ class LLMCleaner:
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
 PILL_COLOR = "#e62a8f"  # rose magenta: the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
-BOLT_COLORS = ("#d48806", "#facc15")  # Fast-mode bolt on a light taskbar, on a dark one
+BOLT_COLORS = ("#ea7a00", "#ffd84a")  # Fast-mode bolt on a light taskbar, on a dark one
 
 
 def draw_tray_icon(Image, ImageDraw, mic: str, light: bool, badge: str | None = None, bolt_colors=BOLT_COLORS):

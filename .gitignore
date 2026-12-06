@@ -14,3 +14,6 @@ training/
 models/
 build/
 packaging/version_info.txt
+mac/.build/
+mac/dist/
+mac/.swiftpm/

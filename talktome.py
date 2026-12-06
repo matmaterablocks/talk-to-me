@@ -34,11 +34,15 @@ MODELS_DIR = DATA_DIR / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_PATH = DATA_DIR / "talktome.log"
 
+# The log is only for troubleshooting, so it's capped by size: at 1 MB it becomes talktome.log.1 (then .2) and a
+# fresh file starts, so at most ~3 MB is ever kept. Heavy daily use writes ~50 KB a day, so that's still
+# a couple of months of history. A size cap (not "N days") keeps disk use bounded however much you dictate.
+import logging.handlers  # noqa: E402
+_file_log = logging.handlers.RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
-    handlers=[logging.FileHandler(LOG_PATH, encoding="utf-8"), logging.StreamHandler(sys.stdout)]
-    if sys.stdout else [logging.FileHandler(LOG_PATH, encoding="utf-8")],
+    handlers=[_file_log, logging.StreamHandler(sys.stdout)] if sys.stdout else [_file_log],
 )
 log = logging.getLogger(APP_NAME)
 

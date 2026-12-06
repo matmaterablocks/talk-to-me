@@ -5,7 +5,7 @@ import Foundation
 public final class Settings {
     public static let defaults: [String: Any] = [
         // Keys you hold to talk: "ctrl_option" (Control+Option), "fn" (the Fn/Globe key), "right_option",
-        // "right_command".
+        // "right_command", or "custom" (the keys in custom_keys, recorded with Talk keys > Choose my own...).
         "hotkey": "ctrl_option",
         // Fast is the small English model (well under a second on Apple silicon); Accurate is large-v3 turbo.
         // Switch any time with the menu or by adding Shift while you hold the talk keys.
@@ -42,6 +42,8 @@ public final class Settings {
         "check_updates": true,
         "update_repo": "matmaterablocks/talk-to-me",
         "onboarded": false,
+        "custom_keys": [String](),
+        "last_version": "",
     ]
 
     public let url: URL

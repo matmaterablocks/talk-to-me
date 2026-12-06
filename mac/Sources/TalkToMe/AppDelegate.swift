@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let pill = Pill()
     let scratch = Scratchpad()
     let setup = Onboarding()
+    let keyRecorder = KeyRecorder()
     lazy var updater = Updater(repo: settings.string("update_repo"))
     var statusItem: NSStatusItem!
 
@@ -47,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recorder.prerollSamples = AudioMath.sampleRate * Int(settings.double("preroll_ms")) / 1000
         recorder.keepReady = settings.bool("keep_mic_ready") && Recorder.permission == .authorized
 
-        hotkey.combo = Hotkey.Combo(rawValue: settings.string("hotkey")) ?? .ctrlOption
+        hotkey.combo = savedCombo()
         hotkey.onPress = { [weak self] f in self?.pressed(f) }
         hotkey.onRelease = { [weak self] in self?.released() }
         hotkey.onOtherKey = { [weak self] in self?.otherKey() }
@@ -62,8 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         watchForTrust()
-        setup.model.hotkeyLabel = hotkey.combo.label
-        setup.model.usesFn = hotkey.combo == .fn
+        setup.model.hotkeyLabel = hotkeyTitle
+        setup.model.usesFn = hotkey.combo.families.contains(.fn)
+
+        // Without an Apple Developer ID signature, macOS forgets the Accessibility permission each time the
+        // app is updated, so after an update Setup says exactly what to do.
+        let last = settings.string("last_version")
+        if !last.isEmpty && last != Paths.version && !Hotkey.trusted {
+            Log.info("Updated from \(last) to \(Paths.version); Accessibility needs switching on again")
+            setup.model.justUpdated = true
+            setup.show()
+        }
+        settings["last_version"] = Paths.version
 
         if !settings.bool("onboarded") || Recorder.permission != .authorized || !Hotkey.trusted {
             setup.show()
@@ -91,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.info("Accessibility switched on")
             self?.hotkey.start()
             self?.setup.model.refresh()
-            self?.pill.flash("All set. Hold \(self?.hotkey.combo.short ?? "") to talk", Brand.green, "\u{2713}", seconds: 3)
+            self?.pill.flash("All set. Hold \(self?.hotkey.label ?? "") to talk", Brand.green, "\u{2713}", seconds: 3)
         }
     }
 
@@ -158,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return isFast ? (Brand.bolt, "\u{26A1}") : (Brand.rose, "\u{25CF}")
     }
 
-    private func pressed(_ flags: NSEvent.ModifierFlags) {
+    private func pressed(_ extras: Set<KeyCombo.Family>) {
         if latched {
             // Tap to toggle: the second tap ends the take.
             latched = false
@@ -166,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             finish(session)
             return
         }
-        if flags.contains(.shift) { shiftWhileHeld(); return }
+        if extras.contains(.shift) { shiftWhileHeld(); return }
         guard Recorder.permission == .authorized else { setup.show(); return }
         guard setup.model.modelReady else {
             pill.flash("Getting the speech model ready...", Brand.amber, "\u{2193}")
@@ -174,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         session += 1
         pressedAt = Date()
-        toScratch = flags.contains(.command) && hotkey.combo != .rightCommand
+        toScratch = extras.contains(.command)
         frontApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         do {
             try recorder.begin()
@@ -372,12 +383,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = img
         button.title = isFast ? "\u{26A1}" : ""
         button.imagePosition = .imageLeading
-        button.toolTip = "Talk To Me \(Paths.version): hold \(hotkey.combo.short) to talk"
+        button.toolTip = "Talk To Me \(Paths.version): hold \(hotkey.label) to talk"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let head = NSMenuItem(title: setup.model.modelReady ? "Hold \(hotkey.combo.short), talk, let go"
+        let head = NSMenuItem(title: setup.model.modelReady ? "Hold \(hotkey.label), talk, let go"
                                                             : "Getting the speech model ready...", action: nil, keyEquivalent: "")
         head.isEnabled = false
         menu.addItem(head)
@@ -385,7 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item("Finish setup (permissions needed)...") { [weak self] in self?.setup.show() })
         }
         if let n = updater.newer {
-            menu.addItem(item("Download version \(n)...") { [weak self] in self?.updater.download() })
+            menu.addItem(item("Download version \(n)...") { [weak self] in self?.downloadUpdate() })
         }
         menu.addItem(.separator())
 
@@ -413,9 +424,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
 
         let keys = NSMenu()
-        for c in Hotkey.Combo.allCases {
-            keys.addItem(check(c.label, hotkey.combo == c) { [weak self] in self?.setHotkey(c) })
+        let custom = settings.string("hotkey") == "custom"
+        for p in Hotkey.presets {
+            keys.addItem(check(p.title, !custom && hotkey.combo == p.combo) { [weak self] in
+                self?.setHotkey(p.id, p.combo)
+            })
         }
+        keys.addItem(.separator())
+        keys.addItem(check(custom ? "My own: \(hotkey.label)  (change...)" : "Choose my own...", custom) { [weak self] in
+            self?.chooseOwnKeys()
+        })
         menu.addItem(submenu("Talk keys", keys))
 
         let more = NSMenu()
@@ -469,7 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pill.flash("Couldn't reach the update server", Brand.amber, "!", seconds: 3)
                 } else if let n = self.updater.newer {
                     self.pill.flash("Version \(n) is available", Brand.sky, "\u{21BB}", seconds: 3)
-                    self.updater.download()
+                    self.downloadUpdate()
                 } else {
                     self.pill.flash("Talk To Me is up to date (version \(Paths.version))", Brand.green, "\u{2713}", seconds: 2.5)
                 }
@@ -479,6 +497,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         about.isEnabled = false
         menu.addItem(about)
         menu.addItem(item("Quit Talk To Me") { NSApp.terminate(nil) })
+    }
+
+    /// The download, plus the steps an unsigned app needs after an update.
+    private func downloadUpdate() {
+        guard let n = updater.newer else { return }
+        updater.download()
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Installing Talk To Me \(n)"
+        a.informativeText = """
+        The new version is downloading. Then:
+
+        1. Quit Talk To Me (menu bar icon > Quit).
+        2. Open the download and drag Talk To Me into Applications. Choose Replace.
+        3. Open Talk To Me. If macOS says it can't check it, go to System Settings > Privacy & Security and click Open Anyway.
+        4. In Privacy & Security > Accessibility, switch Talk To Me off, then on again. macOS asks for this after every update. The Setup window will walk you through it.
+        """
+        a.addButton(withTitle: "OK")
+        a.runModal()
     }
 
     static let voiceHints: [(String, String)] = [
@@ -495,15 +532,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("\"question mark\" / \"comma\" / \"period\"", "? , ."),
     ]
 
-    private func setHotkey(_ c: Hotkey.Combo) {
-        settings["hotkey"] = c.rawValue
+    private func savedCombo() -> KeyCombo {
+        let id = settings.string("hotkey")
+        if id == "custom", let c = KeyCombo(stored: settings.strings("custom_keys")) { return c }
+        return Hotkey.presets.first { $0.id == id }?.combo ?? .controlOption
+    }
+
+    /// "Control + Option (⌃⌥)" for a ready-made choice, just the keys for your own.
+    private var hotkeyTitle: String {
+        let id = settings.string("hotkey")
+        return Hotkey.presets.first { $0.id == id }?.title ?? hotkey.label
+    }
+
+    private func setHotkey(_ id: String, _ c: KeyCombo) {
+        settings["hotkey"] = id
+        if id == "custom" { settings["custom_keys"] = c.stored }
         hotkey.combo = c
         hotkey.start()
-        setup.model.hotkeyLabel = c.label
-        setup.model.usesFn = c == .fn
+        setup.model.hotkeyLabel = hotkeyTitle
+        let fn = c.families.contains(.fn)
+        setup.model.usesFn = fn
         refreshIcon()
-        pill.flash("Hold \(c.short) to talk", Brand.rose, "\u{25CF}", seconds: 2.5)
-        if c == .fn { setup.show() }  // explains the one System Settings change Fn needs
+        Log.info("Talk keys: \(c.label)")
+        pill.flash("Hold \(c.label) to talk", Brand.rose, "\u{25CF}", seconds: 2.5)
+        if fn { setup.show() }  // explains the one System Settings change Fn needs
+    }
+
+    private func chooseOwnKeys() {
+        hotkey.paused = true
+        keyRecorder.onDone = { [weak self] c in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hotkey.paused = false
+                self.hotkey.start()
+                if let c { self.setHotkey("custom", c) }
+            }
+        }
+        keyRecorder.show()
     }
 
     // Menu helpers. Each item runs a closure.

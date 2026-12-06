@@ -14,9 +14,9 @@ Same idea, same text rules and same word list / fixes files as the Windows app; 
 
 1. Download `TalkToMe-Mac.dmg` from the [latest release](https://github.com/matmaterablocks/talk-to-me/releases/latest),
    open it and drag **Talk To Me** into **Applications**.
-2. Open it from Applications. Until the app is signed with an Apple Developer ID, macOS says it can't check it:
-   click **Done**, then open **System Settings > Privacy & Security**, scroll down to "Talk To Me was blocked" and
-   click **Open Anyway**. (Only the first time.)
+2. Open it from Applications. The app isn't signed by Apple (that needs a paid Apple Developer ID), so macOS
+   says it can't check it: click **Done**, then open **System Settings > Privacy & Security**, scroll down to
+   "Talk To Me was blocked" and click **Open Anyway**.
 3. The Setup window asks for two permissions and downloads the speech model (about 500 MB, once):
    - **Microphone**: so it can hear you while you hold the keys.
    - **Accessibility**: so it can notice the talk keys and paste. Switch Talk To Me on in the list.
@@ -33,7 +33,9 @@ word list, fixes, settings.
 | Add Command while holding | talk into the scratchpad instead |
 | Press any other key while holding | cancel (it was a shortcut) |
 
-Talk keys can be changed to **Fn / Globe**, **right Option** or **right Command** in the menu.
+Talk keys can be changed to **Fn / Globe**, **right Option** or **right Command** in the menu, or to keys of
+your own: **Talk keys > Choose my own...**, then hold the keys you want (any modifier keys, alone or together,
+plus at most one F-key). Shift and Command keep their extra jobs unless they're part of your keys.
 Voice commands ("new line", "bullet list ... end list", "bold ... end bold", "comma", "open paren" ...)
 are listed in the menu under Voice commands.
 
@@ -47,9 +49,14 @@ the log is `~/Library/Logs/TalkToMe/talktome.log`.
 ## Updates
 
 The app checks the latest release's `VERSION-mac` file (20 s after start, then every 6 hours) and, if
-there's a newer version, says so in the menu. It never installs anything by itself: you download the new
-`.dmg` and drag it over the old app. Without a Developer ID signature, macOS forgets the Accessibility
-permission after an update: switch Talk To Me off and on again in Privacy & Security > Accessibility.
+there's a newer version, says so in the menu. It never installs anything by itself. To update:
+
+1. Menu bar icon > **Download version ...**, then quit Talk To Me.
+2. Open the download, drag Talk To Me into Applications and choose **Replace**.
+3. Open it. If macOS blocks it, click **Open Anyway** in Privacy & Security again.
+4. **Switch Accessibility off and on again** (Privacy & Security > Accessibility > Talk To Me). Because the
+   app isn't signed by Apple, macOS turns that permission off after every update, even though it may still look
+   on. The Setup window opens by itself and points there.
 
 ## For developers
 
@@ -61,5 +68,6 @@ permission after an update: switch Talk To Me off and on again in Privacy & Secu
 - `scripts/build.sh` builds `dist/Talk To Me.app` and `dist/TalkToMe-Mac.dmg` (Xcode 16+).
   `.github/workflows/build-mac.yml` runs the tests, builds, and transcribes a `say` recording on a GitHub Mac;
   `release.yml` attaches the .dmg to each release.
-- Signing and notarization happen automatically once these repository secrets exist: `MAC_CERT_P12_BASE64`,
+- Not signed by Apple on purpose (no paid Developer ID). If that changes, signing and notarization happen
+  automatically once these repository secrets exist: `MAC_CERT_P12_BASE64`,
   `MAC_CERT_PASSWORD` (Developer ID Application certificate), `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`.

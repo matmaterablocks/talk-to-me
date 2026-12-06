@@ -10,7 +10,8 @@ final class SetupModel: ObservableObject {
     @Published var modelReady = false
     @Published var modelError: String? = nil
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
-    @Published var hotkeyLabel = Hotkey.Combo.ctrlOption.label
+    @Published var hotkeyLabel = "Control + Option (\u{2303}\u{2325})"
+    @Published var justUpdated = false
     @Published var usesFn = false
 
     var allSet: Bool { mic == .authorized && trusted && modelReady }
@@ -47,8 +48,12 @@ struct SetupView: View {
                 }
             }
             step(done: model.trusted, title: "2. Accessibility",
-                 detail: "So Talk To Me can notice the talk keys and paste for you. In the list, switch on Talk To Me. "
-                    + "If it's already on (from an older version), switch it off and on again.") {
+                 detail: model.justUpdated && !model.trusted
+                    ? "Talk To Me was just updated, and macOS turns this permission off after every update (the app "
+                        + "isn't signed by Apple). It may still look switched on: in the list, switch Talk To Me off, then on again."
+                    : "So Talk To Me can notice the talk keys and paste for you. In the list, switch on Talk To Me. "
+                        + "If it's already on (from an older version), switch it off and on again. If it isn't in the list, "
+                        + "click +, then pick Talk To Me in Applications.") {
                 if !model.trusted {
                     Button("Open settings") {
                         Hotkey.askForTrust()
@@ -67,7 +72,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("How to use it").font(.headline)
                 Text("Hold \(model.hotkeyLabel), talk, then let go.")
-                Text("Add Shift while holding to switch Fast / Accurate. Pick other talk keys in the menu bar icon.")
+                Text("Add Shift while holding to switch Fast / Accurate. Pick other talk keys, or choose your own, in the menu bar icon > Talk keys.")
                     .foregroundColor(.secondary)
                 if model.usesFn {
                     Text("Using Fn: in System Settings > Keyboard, set \"Press \u{1F310} key to\" to \"Do Nothing\".")

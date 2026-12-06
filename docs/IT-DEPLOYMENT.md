@@ -33,7 +33,7 @@ Add `/ALLUSERS` for a machine-wide install, `/LOG="C:\path\install.log"` for a l
 - **Keyboard**: a low-level keyboard hook (`SetWindowsHookEx`, `WH_KEYBOARD_LL`) to notice the Ctrl+Win hotkey. Keystrokes are only compared with the hotkey; they're never stored or sent anywhere.
 - **Microphone**: kept open while the app runs so recording starts instantly (Windows shows the mic-in-use icon). Audio is kept in memory only while the hotkey is held and is discarded after it's turned into text.
 - **Typing the text**: puts the text on the clipboard, sends Ctrl+V (`SendInput`), then puts the previous clipboard contents back. It can't type into programs running as administrator.
-- **Log**: `%LOCALAPPDATA%\TalkToMe\talktome.log` records timings and errors. The installed app does not write dictated words to the log unless the user turns `log_dictated_text` on (the `LogText` policy prevents that).
+- **Log**: `%LOCALAPPDATA%\TalkToMe\talktome.log` records timings and errors, capped at about 3 MB (1 MB file + 2 rotated copies). Dictated words are not written to the log unless the user turns `log_dictated_text` on (the `LogText` policy prevents that).
 - **Optional, off by default**: "Train on my voice" saves voice clips and their text in `%LOCALAPPDATA%\TalkToMe\training`, on this computer only, when the user turns it on.
 
 ## Network use (all HTTPS; nothing else, no telemetry)

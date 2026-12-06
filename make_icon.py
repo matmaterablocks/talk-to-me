@@ -4,10 +4,16 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 S = 1024
+MIC_COLOR = "#da359e"  # keep in step with PILL_COLOR in talktome.py
+
+
+def lighten(hexcol: str, k: float = 0.45) -> str:
+    r, g, b = (int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(int(c + (255 - c) * k) for c in (r, g, b))
 
 
 def draw(small: bool) -> Image.Image:
-    """Red mic on a dark rounded tile. Small sizes get a bigger mic and thicker stand."""
+    """Mic on a dark rounded tile. Small sizes get a bigger mic and thicker stand."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     m = 0 if small else 40
@@ -31,9 +37,9 @@ def draw(small: bool) -> Image.Image:
     base = cy + r + (100 if small else 90)
     d.line((cx, cy + r - w // 2, cx, base), fill="white", width=w)
     d.rounded_rectangle((cx - 170, base - w // 2, cx + 170, base + w // 2), radius=w // 2, fill="white")
-    d.rounded_rectangle((cx - half, top, cx + half, bottom), radius=half, fill="#e5484d")
+    d.rounded_rectangle((cx - half, top, cx + half, bottom), radius=half, fill=MIC_COLOR)
     if not small:
-        d.rounded_rectangle((cx - 84, top + 70, cx - 44, top + 230), radius=20, fill="#ff8b8e")  # highlight
+        d.rounded_rectangle((cx - 84, top + 70, cx - 44, top + 230), radius=20, fill=lighten(MIC_COLOR))  # highlight
     return img
 
 

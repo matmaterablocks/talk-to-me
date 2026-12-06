@@ -34,11 +34,15 @@ MODELS_DIR = DATA_DIR / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_PATH = DATA_DIR / "talktome.log"
 
+# The log is only for troubleshooting, so it's capped by size: at 1 MB it becomes talktome.log.1 (then .2) and a
+# fresh file starts, so at most ~3 MB is ever kept. Heavy daily use writes ~50 KB a day, so that's still
+# a couple of months of history. A size cap (not "N days") keeps disk use bounded however much you dictate.
+import logging.handlers  # noqa: E402
+_file_log = logging.handlers.RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
-    handlers=[logging.FileHandler(LOG_PATH, encoding="utf-8"), logging.StreamHandler(sys.stdout)]
-    if sys.stdout else [logging.FileHandler(LOG_PATH, encoding="utf-8")],
+    handlers=[_file_log, logging.StreamHandler(sys.stdout)] if sys.stdout else [_file_log],
 )
 log = logging.getLogger(APP_NAME)
 
@@ -72,6 +76,13 @@ DEFAULT_CONFIG = {
     # Skip that wait when you'd already stopped talking before you let go (the usual case). Checked on the
     # audio just before the release, so the click of the keys coming up doesn't count as talking.
     "release_tail_smart": True,
+    # Accurate mode sends short phrases through the Fast model: under this many seconds of audio, Accurate's
+    # bigger model costs ~1 s more for little gain. "Full accurate" (tray > More settings) turns this off.
+    "accurate_short_seconds": 3.0,
+    "full_accurate": False,
+    # Tap the hotkey to start listening and tap it again to stop, instead of holding it. Holding still works.
+    "tap_to_toggle": False,
+    "tap_max_seconds": 0.35,     # a press shorter than this counts as a tap
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
     "fix_numbers": True,
@@ -109,9 +120,10 @@ DEFAULT_CONFIG = {
     # Once a day, a few seconds after start, the pill reminds you if today's session isn't done. Only after
     # you've started training, and never once you've reached the goal.
     "training_reminder": True,
-    # Write what you dictated into talktome.log (handy for fixing mis-hearings). The packaged app leaves it
-    # out by default, so the log only has timings; IT can lock it off with the LogText policy.
-    "log_dictated_text": not FROZEN,
+    # Write what you dictated into talktome.log (handy for fixing mis-hearings). Off by default: your words are
+    # never stored anywhere unless you turn this (or Save my dictations for training) on. IT can lock it off
+    # with the LogText policy.
+    "log_dictated_text": False,
     # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it.
     "auto_update": True,
     "update_repo": "matmaterablocks/talk-to-me",
@@ -411,6 +423,12 @@ def get_clipboard_text() -> str | None:
 
 user32.RegisterClipboardFormatW.restype = wintypes.UINT
 CF_HTML = user32.RegisterClipboardFormatW("HTML Format")
+# Marks our clipboard writes as private, the way password managers do: Windows clipboard history (Win+V) and
+# cloud clipboard sync skip them, and clipboard-monitoring apps are asked to ignore them. Dictation only passes
+# through the clipboard to be pasted, so it shouldn't linger in any of those.
+CF_EXCLUDE_MONITOR = user32.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+CF_IN_HISTORY = user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
+CF_TO_CLOUD = user32.RegisterClipboardFormatW("CanUploadToCloudClipboard")
 
 
 def _put(fmt: int, raw: bytes) -> None:
@@ -432,7 +450,7 @@ def _cf_html(fragment: str) -> bytes:
     return (head.format(hlen, end_html, start_frag, end_frag) + pre).encode() + frag + post.encode() + b"\0"
 
 
-def set_clipboard_text(text: str, html: str | None = None) -> bool:
+def set_clipboard_text(text: str, html: str | None = None, private: bool = True) -> bool:
     if not _open_clipboard():
         return False
     try:
@@ -440,6 +458,10 @@ def set_clipboard_text(text: str, html: str | None = None) -> bool:
         _put(CF_UNICODETEXT, text.encode("utf-16-le") + b"\0\0")
         if html:
             _put(CF_HTML, _cf_html(html))
+        if private:
+            _put(CF_EXCLUDE_MONITOR, b"\0\0\0\0")
+            _put(CF_IN_HISTORY, b"\0\0\0\0")   # DWORD 0: not in Win+V history
+            _put(CF_TO_CLOUD, b"\0\0\0\0")     # DWORD 0: not synced to other devices
         return True
     finally:
         user32.CloseClipboard()
@@ -603,7 +625,7 @@ class PersonalLists:
         self.refresh()
         if "TRAINING" in globals():
             TRAINING.refix_last()
-        log.info("Added fix %r -> %r (word list: %s)", heard, right, add_word)
+        log.info("Added fix %s -> %s (word list: %s)", said(heard), said(right), add_word)
 
 
 LISTS = PersonalLists()
@@ -1099,6 +1121,61 @@ class LLMCleaner:
 # Tray "Speed" presets. Measured on an NVIDIA T1200: each pass has a fixed cost set by the model's
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
+PILL_COLOR = "#da359e"  # rose magenta: the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
+BOLT_COLORS = ("#ea7a00", "#ffd84a")  # Fast-mode bolt on a light taskbar, on a dark one
+
+
+def draw_tray_icon(Image, ImageDraw, mic: str, light: bool, badge: str | None = None, bolt_colors=BOLT_COLORS):
+    """Tray mic drawn at 4x and scaled down (smooth edges, round line ends). light: light taskbar.
+    badge: "fast" (lightning bolt) or "voice" (green sound-wave dot)."""
+    k = 4
+    img = Image.new("RGBA", (64 * k, 64 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    S = lambda *v: tuple(int(round(x * k)) for x in v)  # noqa: E731
+    stand = "#3c3c43" if light else "#ececf0"   # soft charcoal / soft white rather than pure black / white
+    w = 4.5
+
+    def stroke(x1, y1, x2, y2):
+        d.line(S(x1, y1, x2, y2), fill=stand, width=int(w * k))
+        for x, y in ((x1, y1), (x2, y2)):  # round caps
+            d.ellipse(S(x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=stand)
+
+    # stand: U-shaped cradle, post, base
+    d.arc(S(14, 18, 50, 48), 0, 180, fill=stand, width=int(w * k))
+    for x in (14 + w / 2, 50 - w / 2):
+        d.ellipse(S(x - w / 2, 33 - w / 2, x + w / 2, 33 + w / 2), fill=stand)
+    stroke(32, 48, 32, 58)
+    stroke(23, 58.5, 41, 58.5)
+    # mic capsule with a highlight at the top left
+    d.rounded_rectangle(S(22, 5, 42, 39), radius=10 * k, fill=mic)
+    r, g, b = (int(mic[i:i + 2], 16) for i in (1, 3, 5))
+    hi = "#%02x%02x%02x" % tuple(int(c + (255 - c) * 0.5) for c in (r, g, b))
+    d.rounded_rectangle(S(25.5, 10, 29, 20), radius=int(1.75 * k), fill=hi)
+    if badge == "fast":
+        bl, bd = bolt_colors
+        bolt = [(50, 22), (34, 44), (44, 44), (38, 61), (59, 37), (49, 37), (55, 22)]
+        pts = [S(x, y) for x, y in bolt]
+        d.line(pts + pts[:2], fill=(0, 0, 0, 0), width=int(5 * k), joint="curve")  # a clear gap, not an outline
+        d.polygon(pts, fill=(0, 0, 0, 0))
+        d.polygon(pts, fill=bl if light else bd)
+    elif badge == "voice":
+        d.ellipse(S(35, 30, 63, 58), fill=(0, 0, 0, 0))  # clear gap around the badge
+        d.ellipse(S(37, 32, 61, 56), fill="#16a34a" if light else "#22c55e")
+        for x, h in ((43, 4), (47, 7.5), (51, 10), (55, 5.5)):
+            d.line(S(x, 44 - h, x, 44 + h), fill="white", width=int(2.5 * k))
+    return img.resize((64, 64), Image.LANCZOS)
+
+
+def light_taskbar() -> bool:
+    """True when Windows draws the taskbar light (Settings > Personalization > Colors)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return bool(winreg.QueryValueEx(k, "SystemUsesLightTheme")[0])
+    except OSError:
+        return False
+
 SPEED_PRESETS = [
     ("Accurate", "large-v3-turbo"),      # ~1.5 s after you let go
     ("Fast", "small.en"),                # ~0.5 s, a few more mistakes
@@ -1224,13 +1301,18 @@ class Transcriber:
         except Exception as e:
             log.warning("GPU keep-awake failed: %s", e)
 
-    def transcribe(self, audio: np.ndarray, context: str = "") -> str:
+    def transcribe(self, audio: np.ndarray, context: str = "", model_name: str | None = None) -> str:
+        """model_name: use that loaded model for this one pass (Accurate sends short phrases to Fast)."""
         prompt = LISTS.hint
         if context:
             prompt = (prompt + ". " if prompt else "") + context[-200:]
         dur = len(audio) / SAMPLE_RATE
         with self.lock:
-            segments, _ = self.model.transcribe(
+            model = self.model
+            self.last_name = self.name
+            if model_name and model_name != self.name and model_name in self.cache:
+                model, self.last_name = self.cache[model_name][0], model_name
+            segments, _ = model.transcribe(
                 audio,
                 language=CFG["language"] or None,
                 beam_size=1,
@@ -1466,7 +1548,7 @@ class Overlay:
                 except Exception:
                     pass  # the poll picks it up
 
-    def show(self, text: str, color: str = "#e5484d", symbol: str = "\u25CF", t0: float = 0.0) -> None:
+    def show(self, text: str, color: str = PILL_COLOR, symbol: str = "\u25CF", t0: float = 0.0) -> None:
         self.q.put((text, color, symbol, t0))
         self._wake_evt.set()
 
@@ -1952,6 +2034,7 @@ class App:
         self.active = False
         self.release_pending = 0.0        # time of a hotkey key-up we're still confirming
         self.tailing = False              # release confirmed; still recording the release tail
+        self.latched = False              # tap to toggle: still listening after a quick tap, until the next tap
         self.finish_lock = threading.Lock()
         self.cancelled = False
         self.injecting = False
@@ -1987,6 +2070,7 @@ class App:
         keyboard.hook(self._on_key)
         self._tray()
         TRAINING.on_change = self._refresh_tray
+        threading.Thread(target=self._watch_taskbar_theme, daemon=True).start()
         threading.Thread(target=self._training_startup, daemon=True).start()
         threading.Thread(target=self._update_loop, daemon=True).start()
         log.info("Talk To Me %s ready. Hold %s to talk.", APP_VERSION, " + ".join(self.hotkey))
@@ -2095,6 +2179,13 @@ class App:
                 self._finish_take()
             if self.paused:
                 return
+            if self.latched and self.active:
+                if self._combo_held():
+                    self._end_latched(cancel=False)  # second tap: done talking
+                    return
+                if not self._part_of_hotkey(name):
+                    self._end_latched(cancel=True)  # typing something else: drop this take
+                    return
             if not self.active and self._combo_held():
                 self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
             if not self.active and self._combo_held():
@@ -2137,7 +2228,7 @@ class App:
                     self.overlay.hide_hints()
         else:
             self.down.discard(name)
-            if self.active and self._part_of_hotkey(name) and not self.release_pending:
+            if self.active and self._part_of_hotkey(name) and not self.release_pending and not self.latched:
                 # Don't stop yet: confirm the key is really up first (keeps recording meanwhile).
                 self.release_pending = time.perf_counter()
                 threading.Thread(target=self._confirm_release, args=(self.session,), daemon=True).start()
@@ -2197,6 +2288,8 @@ class App:
             elapsed = time.perf_counter() - t0
             if elapsed >= 0.05:
                 held = self._hotkey_physically_held()
+                if not held and self._should_latch(t0, session):
+                    return
                 if not held:
                     # Keep listening a little longer: people let go before the last word is done.
                     tail = max(0, int(CFG.get("release_tail_ms", 200) or 0)) / 1000
@@ -2223,6 +2316,49 @@ class App:
                     warned = True
                     log.info("Got a key-up but the hotkey is still held; still listening.")
             time.sleep(0.01)
+
+    def _should_latch(self, t0: float, session: int) -> bool:
+        """Tap to toggle: a quick tap keeps listening until the next tap. A longer hold works as usual."""
+        if not CFG.get("tap_to_toggle") or self.cancelled or self.toggled:
+            return False
+        if t0 - self.t_start > float(CFG.get("tap_max_seconds", 0.35) or 0.35):
+            return False
+        with self.finish_lock:
+            if self.release_pending != t0 or self.session != session or not self.active:
+                return False
+            self.release_pending = 0.0
+            self.latched = True
+        self.overlay.hide_hints()
+        self.overlay.show("Listening \u2014 tap again to stop", *self._pill_style())
+        log.info("Tap: listening until the next tap.")
+        return True
+
+    def _end_latched(self, cancel: bool) -> None:
+        if any("windows" in p for p in self.hotkey):
+            tap(VK_MASK)  # the second tap's Win key-up must not open the Start menu
+        with self.finish_lock:
+            self.latched = False
+            self.cancelled = self.cancelled or cancel
+            t = self.release_pending = time.perf_counter()
+            self.tailing = True  # a key press in the next 0.1 s finishes it now instead of resuming it
+        if cancel:
+            self._finish_take()
+            return
+
+        def finish(session=self.session):
+            time.sleep(0.1)  # the mic delivers audio ~90 ms late: keep the words said just before the tap
+            with self.finish_lock:
+                mine = self.release_pending == t and self.session == session
+            if mine:
+                self._finish_take()
+        threading.Thread(target=finish, daemon=True).start()
+
+    def _pill_style(self) -> tuple[str, str]:
+        if self._is_fast():
+            return PILL_COLOR, "\u26A1"
+        if self._is_my_voice():
+            return "#22c55e", "\u2605"
+        return PILL_COLOR, "\u25CF"
 
     def _finish_take(self) -> None:
         with self.finish_lock:
@@ -2341,6 +2477,18 @@ class App:
             if job[0] == "final":
                 self.overlay.hide()
 
+    def _short_phrase_model(self, audio_len: int) -> str | None:
+        """In Accurate mode, a short phrase goes through the Fast model (~0.5 s instead of ~1.5 s after you let
+        go; on a few words the two hear the same). Not in Full accurate, Fast, or a voice-trained model."""
+        if CFG.get("full_accurate") or len(SPEED_PRESETS) < 2 or self.transcriber.name != SPEED_PRESETS[0][1]:
+            return None
+        fast = SPEED_PRESETS[-1][1]
+        if fast not in self.transcriber.cache:
+            return None
+        if audio_len >= float(CFG.get("accurate_short_seconds", 3.0) or 0) * SAMPLE_RATE:
+            return None
+        return fast
+
     def _is_junk(self, raw: str, audio_len: int) -> bool:
         if not raw:
             return True
@@ -2355,8 +2503,11 @@ class App:
                 to_scratch: bool = False) -> None:
         parts = self.partials.pop(session, [])
         early = len(parts)
+        use = self._short_phrase_model(total_len) if not early else None
+        self.transcriber.last_name = self.transcriber.name
         if tail.size and float(np.max(np.abs(tail))) >= 0.01:
-            parts.append(self.transcriber.transcribe(tail, " ".join(parts)))
+            parts.append(self.transcriber.transcribe(tail, " ".join(parts), use))
+        used = self.transcriber.last_name
         t1 = time.perf_counter()
         raw = " ".join(p for p in parts if p).strip()
         audio = self.full_audio.pop(session, None)
@@ -2367,7 +2518,7 @@ class App:
             prompt = reader.prompt
             stem = None
             if audio is not None and heard and prompt:
-                stem = TRAINING.save(audio, prompt, "reading", heard, self.transcriber.name)
+                stem = TRAINING.save(audio, prompt, "reading", heard, used)
             self.overlay.call(lambda: reader.recorded(prompt, heard, stem))
             return
         if self._is_junk(raw, total_len):
@@ -2388,7 +2539,7 @@ class App:
         if audio is not None and CFG["save_for_training"]:
             # Saved after the paste (the thread waits for nothing but disk), so it adds no wait.
             threading.Thread(target=TRAINING.save, daemon=True,
-                             args=(audio, LISTS.fix(raw), "dictations", raw, self.transcriber.name)).start()
+                             args=(audio, LISTS.fix(raw), "dictations", raw, used)).start()
         if to_scratch:
             set_clipboard_text(text.strip("\n "), html)
             self.overlay.scratch_append(text)
@@ -2398,7 +2549,7 @@ class App:
         if CFG["add_trailing_space"] and not text.endswith(("\n", " ")):
             text += " "
         log.info("%.1fs audio (%s, %d early parts) -> text %.2fs after release, %.2fs total: %s",
-                 total_len / SAMPLE_RATE, self.transcriber.name, early,
+                 total_len / SAMPLE_RATE, used, early,
                  t1 - t_release, time.perf_counter() - t_release, said(text))
         self._wait_for_release()
         self._output(text, html)
@@ -2419,7 +2570,12 @@ class App:
             _key(VK_CONTROL, True)
             time.sleep(0.25)  # let the app read the clipboard before we restore it
             if old is not None:
-                set_clipboard_text(old)
+                set_clipboard_text(old, private=False)  # what you had copied, back as it was
+            elif _open_clipboard():
+                try:
+                    user32.EmptyClipboard()  # nothing to restore (e.g. you'd copied a picture): don't leave your words
+                finally:
+                    user32.CloseClipboard()
         finally:
             self.injecting = False
 
@@ -2495,6 +2651,12 @@ class App:
             pystray.MenuItem("Train on my voice", train_menu, visible=training_started),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("More settings", pystray.Menu(
+                pystray.MenuItem("Full accurate (Accurate for short phrases too)",
+                                 lambda icon, item: self._toggle_setting("full_accurate"),
+                                 checked=lambda i: CFG["full_accurate"]),
+                pystray.MenuItem(f"Tap {hk} to start, tap again to stop",
+                                 lambda icon, item: self._toggle_setting("tap_to_toggle"),
+                                 checked=lambda i: CFG["tap_to_toggle"]),
                 pystray.MenuItem("Catch clipped words", pystray.Menu(
                     pystray.MenuItem("Listen after release (adds this much wait)", None, enabled=False),
                     *(choice_item("release_tail_ms", ms, label) for ms, label in (
@@ -2629,29 +2791,18 @@ class App:
         return "\\" in name or "/" in name
 
     def _icon_image(self):
-        """Red mic; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
-        with your voice-trained model a green badge with a little sound wave."""
-        img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        d = self._ImageDraw.Draw(img)
-        d.rounded_rectangle((22, 6, 42, 38), radius=10, fill="#e5484d")
-        # White stand with a black outline so it shows on both light and dark taskbars.
-        d.arc((13, 19, 51, 49), 0, 180, fill="#000000", width=7)
-        d.line((32, 47, 32, 59), fill="#000000", width=7)
-        d.line((22, 59, 42, 59), fill="#000000", width=7)
-        d.arc((14, 20, 50, 48), 0, 180, fill="white", width=4)
-        d.line((32, 48, 32, 58), fill="white", width=4)
-        d.line((23, 59, 41, 59), fill="white", width=3)
-        if self._is_fast():
-            bolt = [(50, 22), (34, 44), (44, 44), (38, 61), (59, 37), (49, 37), (55, 22)]
-            d.line(bolt + [bolt[0], bolt[1]], fill="#000000", width=7, joint="curve")  # thick black stroke
-            d.polygon(bolt, fill="#000000")
-            d.polygon(bolt, fill="#facc15")
-        elif self._is_my_voice():
-            d.ellipse((35, 30, 63, 58), fill="#000000")
-            d.ellipse((38, 33, 60, 55), fill="#22c55e")
-            for x, h in ((43, 4), (47, 8), (51, 11), (55, 6)):   # sound-wave bars
-                d.line((x, 44 - h, x, 44 + h), fill="white", width=3)
-        return img
+        """Rose magenta mic, stand matched to the taskbar; a lightning bolt in Fast mode, a green
+        sound-wave badge with your voice-trained model."""
+        self._light = light = light_taskbar()
+        badge = "fast" if self._is_fast() else "voice" if self._is_my_voice() else None
+        return draw_tray_icon(self._Image, self._ImageDraw, PILL_COLOR, light, badge)
+
+    def _watch_taskbar_theme(self) -> None:
+        """Redraw the tray icon when you switch Windows between light and dark (a registry read every 5 s)."""
+        while True:
+            time.sleep(5)
+            if light_taskbar() != getattr(self, "_light", None):
+                self._refresh_tray()
 
     def _refresh_tray(self) -> None:
         icon = getattr(self, "icon", None)
@@ -2689,7 +2840,7 @@ class App:
                 if self._is_my_voice():
                     self._flash(f"{label} mode", "#22c55e", "\u2605")
                 else:
-                    self._flash(f"{label} mode", "#e5484d", "\u25CF")
+                    self._flash(f"{label} mode", PILL_COLOR, "\u25CF")
             else:
                 self.overlay.hide()
 

@@ -10,7 +10,7 @@ nums = (tuple(int(p) for p in v.split(".")) + (0, 0, 0, 0))[:4]
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Talk To Me'),
-      StringStruct('FileDescription', 'Talk To Me push-to-talk dictation'),
+      StringStruct('FileDescription', 'Talk To Me')  # the name Windows shows for the microphone,
       StringStruct('FileVersion', '{v}'),
       StringStruct('InternalName', 'TalkToMe'),
       StringStruct('OriginalFilename', 'TalkToMe.exe'),

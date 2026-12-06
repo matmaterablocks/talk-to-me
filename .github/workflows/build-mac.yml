@@ -1,0 +1,65 @@
+# Builds Talk To Me for Mac on a GitHub Mac (Apple silicon) and checks it really works:
+#   - the text rules match the Windows app (swift test against golden.json)
+#   - the app builds, is signed, and the .dmg holds it
+#   - the app turns a spoken sentence (made with macOS's `say`) into text, and how long that takes
+# Produces TalkToMe-Mac.dmg (+ VERSION-mac, checksum). Runs on pushes to branches that touch mac/, by hand,
+# and from release.yml.
+name: Build Mac app
+on:
+  push:
+    branches-ignore: [main]
+    paths: [mac/**, VERSION, .github/workflows/build-mac.yml]
+  workflow_dispatch:
+  workflow_call:
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Test the text rules (must match the Windows app)
+        working-directory: mac
+        run: swift test
+
+      - name: Build Talk To Me.app and TalkToMe-Mac.dmg
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: mac/scripts/build.sh
+
+      - name: Check the disk image
+        run: |
+          hdiutil attach mac/dist/TalkToMe-Mac.dmg -mountpoint /tmp/ttm -nobrowse
+          ls -la /tmp/ttm
+          codesign --verify --strict --verbose=2 "/tmp/ttm/Talk To Me.app"
+          plutil -p "/tmp/ttm/Talk To Me.app/Contents/Info.plist" | grep -E "Version|Identifier|LSUIElement|Microphone"
+          du -sh "/tmp/ttm/Talk To Me.app"
+          hdiutil detach /tmp/ttm
+
+      - name: Speech test (tiny model, then the real Fast model)
+        run: |
+          say -o /tmp/test.aiff "Hello from Talk To Me. This is a test of the Mac version comma and it works period"
+          APP="mac/dist/Talk To Me.app/Contents/MacOS/TalkToMe"
+          "$APP" --self-test /tmp/test.aiff openai_whisper-tiny.en
+          # GitHub's Macs are virtual machines without the Neural Engine, so these times are much slower than
+          # on a real Mac; they show it works, not how fast it is.
+          "$APP" --self-test /tmp/test.aiff openai_whisper-small.en
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-installer
+          path: |
+            mac/dist/TalkToMe-Mac.dmg
+            mac/dist/TalkToMe-Mac.dmg.sha256
+            mac/dist/VERSION-mac
+          if-no-files-found: error

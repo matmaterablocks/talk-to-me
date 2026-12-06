@@ -1106,7 +1106,7 @@ class LLMCleaner:
 # Tray "Speed" presets. Measured on an NVIDIA T1200: each pass has a fixed cost set by the model's
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
-PILL_COLOR = "#e62a8f"  # rose magenta: the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
+PILL_COLOR = "#da359e"  # rose magenta: the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
 BOLT_COLORS = ("#ea7a00", "#ffd84a")  # Fast-mode bolt on a light taskbar, on a dark one
 
 

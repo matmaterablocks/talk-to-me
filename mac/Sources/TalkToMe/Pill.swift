@@ -9,7 +9,7 @@ extension Color {
 }
 
 enum Brand {
-    static let rose = Color(hex: 0xda359e)        // the mic and the Listening dot (same as Windows)
+    static let coral = Color(hex: 0xff6a3d)       // the mic and the Listening dot (same as Windows)
     static let bolt = Color(hex: 0xffd84a)        // Fast mode
     static let blue = Color(hex: 0x3b82f6)        // Transcribing
     static let amber = Color(hex: 0xf5a524)       // Loading / a problem
@@ -20,7 +20,7 @@ enum Brand {
 final class PillModel: ObservableObject {
     @Published var text = ""
     @Published var symbol = "\u{25CF}"
-    @Published var color = Brand.rose
+    @Published var color = Brand.coral
 }
 
 struct PillView: View {
@@ -67,7 +67,7 @@ final class Pill {
     }
 
     /// Call on the main thread. seconds: hide by itself after that long.
-    func show(_ text: String, _ color: Color = Brand.rose, _ symbol: String = "\u{25CF}", seconds: Double? = nil,
+    func show(_ text: String, _ color: Color = Brand.coral, _ symbol: String = "\u{25CF}", seconds: Double? = nil,
               force: Bool = false) {
         guard enabled || force else { return }
         model.text = text

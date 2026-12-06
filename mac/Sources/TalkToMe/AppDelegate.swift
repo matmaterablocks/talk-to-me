@@ -152,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try await transcriber.load(name)
             await MainActor.run {
                 loadingAccurate = false
-                if announce { pill.flash("Accurate mode ready", Brand.rose, "\u{25CF}") }
+                if announce { pill.flash("Accurate mode ready", Brand.coral, "\u{25CF}") }
             }
         } catch {
             Log.error("Couldn't load \(name): \(error.localizedDescription)")
@@ -166,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ---------------------------------------------------------------- Talk keys
     private func listeningStyle() -> (Color, String) {
         if toScratch { return (Brand.green, "\u{270E}") }
-        return isFast ? (Brand.bolt, "\u{26A1}") : (Brand.rose, "\u{25CF}")
+        return isFast ? (Brand.bolt, "\u{26A1}") : (Brand.coral, "\u{25CF}")
     }
 
     private func pressed(_ extras: Set<KeyCombo.Family>) {
@@ -366,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { [weak self] in
                 guard let self else { return }
                 if await self.transcriber.isLoaded(self.accurateModel) {
-                    await MainActor.run { self.pill.flash("Accurate mode", Brand.rose, "\u{25CF}") }
+                    await MainActor.run { self.pill.flash("Accurate mode", Brand.coral, "\u{25CF}") }
                 } else {
                     await self.loadAccurate(announce: true)
                 }
@@ -554,7 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setup.model.usesFn = fn
         refreshIcon()
         Log.info("Talk keys: \(c.label)")
-        pill.flash("Hold \(c.label) to talk", Brand.rose, "\u{25CF}", seconds: 2.5)
+        pill.flash("Hold \(c.label) to talk", Brand.coral, "\u{25CF}", seconds: 2.5)
         if fn { setup.show() }  // explains the one System Settings change Fn needs
     }
 

@@ -69,6 +69,7 @@ Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" 
 foreach ($f in $files) { Copy-Item -Force (Join-Path $src $f) $dest }
 Remove-Item -Recurse -Force (Join-Path $dest "update") -ErrorAction SilentlyContinue   # a half-finished self-update
 if (Test-Path (Join-Path $dest "config.json")) { Write-Host "Keeping your existing settings (config.json)." }
+else { Set-Content -Path (Join-Path $dest "config.json") -Value '{ "auto_update": false }' -Encoding ascii }  # new install: ask before updating
 
 # 2. Python --------------------------------------------------------------------------------------
 $venv = Join-Path $dest "venv"

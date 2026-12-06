@@ -83,6 +83,12 @@ DEFAULT_CONFIG = {
     # Tap the hotkey to start listening and tap it again to stop, instead of holding it. Holding still works.
     "tap_to_toggle": False,
     "tap_max_seconds": 0.35,     # a press shorter than this counts as a tap
+    # A tapped take stops by itself after this long and is transcribed (a forgotten tap must not record a whole
+    # meeting, and audio piles up in memory). The pill counts down the last 30 s.
+    "tap_limit_minutes": 5,
+    # If you switch to another window while it's transcribing, the text goes to the scratchpad (and the clipboard)
+    # instead of landing in the new window. Turn off to always paste wherever you are when it finishes.
+    "paste_only_same_window": True,
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
     "fix_numbers": True,
@@ -124,7 +130,9 @@ DEFAULT_CONFIG = {
     # never stored anywhere unless you turn this (or Save my dictations for training) on. IT can lock it off
     # with the LogText policy.
     "log_dictated_text": False,
-    # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it.
+    # Check GitHub for a newer version (20 s after start, then every 6 hours) and install it. When off, the app
+    # still checks, then tells you and waits for you to choose Install in the tray menu. New installs start with
+    # it off (see load_config); installs from before 1.0.10 keep installing by themselves.
     "auto_update": True,
     "update_repo": "matmaterablocks/talk-to-me",
 }
@@ -163,7 +171,8 @@ def load_config() -> dict:
         except Exception as e:  # keep running on a bad edit
             log.error("Could not read %s: %s", CONFIG_PATH, e)
     else:
-        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        cfg["auto_update"] = False  # a new install asks before installing updates
+        CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
 
 
@@ -2065,7 +2074,8 @@ class App:
         threading.Thread(target=self._preload_speeds, daemon=True).start()
         self.toggled = False
         self.last_text = ""
-        self.update_ready: str | None = None
+        self.update_ready: str | None = None   # downloaded, installs on restart
+        self.update_offer: str | None = None   # newer version found; waiting for you to choose Install
         self.update_lock = threading.Lock()
         keyboard.hook(self._on_key)
         self._tray()
@@ -2091,6 +2101,8 @@ class App:
         while True:
             if CFG.get("auto_update", True):
                 self._check_updates(manual=False, at_launch=at_launch)
+            else:
+                self._offer_update()
             at_launch = False
             time.sleep(6 * 3600)
 
@@ -2133,6 +2145,26 @@ class App:
                     pass
         finally:
             self.update_lock.release()
+
+    def _offer_update(self) -> None:
+        """Updates set to ask: check, then tell you. Nothing is downloaded until you choose Install, because
+        a downloaded update would install itself at the next start."""
+        try:
+            import updater
+            newer = updater.check(CFG.get("update_repo") or updater.REPO, str(POLICY.get("UpdateSource") or ""))
+        except Exception as e:
+            log.warning("Update check failed: %s", e)
+            return
+        if not newer or newer == self.update_offer or self.update_ready:
+            return
+        self.update_offer = newer
+        log.info("Version %s is available; waiting for you to install it.", newer)
+        self._refresh_tray()
+        try:
+            self.icon.notify(f"Version {newer} is available. To install it, open the Talk To Me tray menu and "
+                             f"choose Install version {newer}.", "Talk To Me update")
+        except Exception:
+            pass
 
     def _restart_for_update(self) -> None:
         """Waits until you're not dictating, then restarts into the new version."""
@@ -2184,7 +2216,10 @@ class App:
                     self._end_latched(cancel=False)  # second tap: done talking
                     return
                 if not self._part_of_hotkey(name):
-                    self._end_latched(cancel=True)  # typing something else: drop this take
+                    # Typing something else: keep what was said, but in the scratchpad, not in what you're typing.
+                    log.info("Another key during a tapped take: finishing it into the scratchpad.")
+                    self.to_scratch = True
+                    self._end_latched(cancel=False, mask=False)
                     return
             if not self.active and self._combo_held():
                 self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
@@ -2331,10 +2366,30 @@ class App:
         self.overlay.hide_hints()
         self.overlay.show("Listening \u2014 tap again to stop", *self._pill_style())
         log.info("Tap: listening until the next tap.")
+        threading.Thread(target=self._latch_limit, args=(session,), daemon=True).start()
         return True
 
-    def _end_latched(self, cancel: bool) -> None:
-        if any("windows" in p for p in self.hotkey):
+    def _latch_limit(self, session: int) -> None:
+        """A tapped take stops by itself at tap_limit_minutes and is transcribed. The pill counts down the last 30 s."""
+        limit = max(0.5, float(CFG.get("tap_limit_minutes", 5) or 5)) * 60
+        shown = None
+        while self.latched and self.active and self.session == session:
+            left = limit - (time.perf_counter() - self.t_start)
+            if left <= 0:
+                log.info("Tapped take reached %.0f min: stopping and transcribing.", limit / 60)
+                with self.finish_lock:
+                    mine = self.latched and self.active and self.session == session
+                if mine:
+                    self._end_latched(cancel=False, mask=False)
+                return
+            if left <= 30 and int(left) != shown:
+                shown = int(left)
+                symbol = "\u270E" if self.to_scratch else self._pill_style()[1]
+                self.overlay.show(f"Stops in {shown + 1} s \u2014 tap to finish", "#f5a524", symbol)
+            time.sleep(0.2)
+
+    def _end_latched(self, cancel: bool, mask: bool = True) -> None:
+        if mask and any("windows" in p for p in self.hotkey):
             tap(VK_MASK)  # the second tap's Win key-up must not open the Start menu
         with self.finish_lock:
             self.latched = False
@@ -2379,9 +2434,10 @@ class App:
             self.overlay.show("Transcribing", "#3b82f6")
             if CFG["save_for_training"] or self.reader is not None:
                 self.full_audio[self.session] = audio
+            window = user32.GetForegroundWindow()  # where the text should go; a few microseconds
             with self.commit_lock:
                 self.jobs.put(("final", self.session, audio[self.committed:], len(audio), t_release,
-                               self.to_scratch))
+                               self.to_scratch, window))
 
     def _wait_for_release(self, timeout: float = 3.0) -> None:
         end = time.time() + timeout
@@ -2500,7 +2556,7 @@ class App:
         return bool(words) and words <= vocab
 
     def _handle(self, session: int, tail: np.ndarray, total_len: int, t_release: float,
-                to_scratch: bool = False) -> None:
+                to_scratch: bool = False, window=None) -> None:
         parts = self.partials.pop(session, [])
         early = len(parts)
         use = self._short_phrase_model(total_len) if not early else None
@@ -2552,6 +2608,13 @@ class App:
                  total_len / SAMPLE_RATE, used, early,
                  t1 - t_release, time.perf_counter() - t_release, said(text))
         self._wait_for_release()
+        if (window and CFG.get("paste_only_same_window", True) and self.reader is None
+                and user32.GetForegroundWindow() != window):
+            # You moved to another window while it was transcribing: don't drop the words into it.
+            set_clipboard_text(text.strip("\n "), html)
+            self.overlay.scratch_append(text)
+            log.info("Window changed before the paste: text went to the scratchpad instead.")
+            return
         self._output(text, html)
 
     def _output(self, text: str, html: str | None = None) -> None:
@@ -2677,10 +2740,17 @@ class App:
                 pystray.MenuItem("Train on my voice", train_menu, visible=lambda i: not training_started(i)),
                 pystray.MenuItem("Install updates automatically", lambda icon, item: self._toggle_setting("auto_update"),
                                  checked=lambda i: CFG["auto_update"], visible=update_mode() == 2),
+                pystray.MenuItem("Paste only into the window I was in",
+                                 lambda icon, item: self._toggle_setting("paste_only_same_window"),
+                                 checked=lambda i: CFG.get("paste_only_same_window", True)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Edit settings file (restart to apply)", open_config),
                 pystray.MenuItem("Open log", open_log))),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(lambda i: f"Install version {self.update_offer}",
+                             lambda icon, item: threading.Thread(target=self._check_updates, args=(True,),
+                                                                 daemon=True).start(),
+                             visible=lambda i: bool(self.update_offer) and not self.update_ready),
             pystray.MenuItem(lambda i: f"Restart to update to version {self.update_ready}",
                              lambda icon, item: threading.Thread(target=self._restart_for_update, daemon=True).start(),
                              visible=lambda i: bool(self.update_ready)),

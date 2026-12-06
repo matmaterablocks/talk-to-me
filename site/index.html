@@ -18,7 +18,7 @@
     --line: rgba(255, 255, 255, 0.08);
     --text: #f6efe9;
     --muted: #b3a79e;
-    --faint: #7d726a;
+    --faint: #9a8f87;
     --radius: 20px;
   }
   * { box-sizing: border-box; }
@@ -68,11 +68,11 @@
   .btn small { display: block; font-weight: 500; font-size: 0.78rem; color: var(--muted); margin-top: 1px; }
   .btn svg { flex: none; }
   .btn:hover { transform: translateY(-2px); background: #352d28; }
-  .btn.primary { background: linear-gradient(180deg, var(--coral-hi), var(--coral) 55%, var(--coral-lo)); color: #1a0d07; border-color: transparent; box-shadow: 0 10px 30px rgba(255, 106, 61, .35); }
-  .btn.primary small { color: rgba(26, 13, 7, .72); }
-  .btn.primary:hover { box-shadow: 0 14px 40px rgba(255, 106, 61, .5); background: linear-gradient(180deg, #ff9a77, var(--coral-hi) 55%, var(--coral)); }
-  .btn.soon { opacity: .55; cursor: default; }
-  .btn.soon:hover { transform: none; background: var(--ink-3); }
+  .btn.primary { background: linear-gradient(180deg, #ff7a4f, var(--coral)); color: #140904; font-weight: 750; border-color: transparent; box-shadow: 0 10px 30px rgba(255, 106, 61, .35); }
+  .btn.primary small { color: #3d1608; font-weight: 600; }
+  .btn.primary:hover { box-shadow: 0 14px 40px rgba(255, 106, 61, .5); background: linear-gradient(180deg, var(--coral-hi), #ff7448); }
+  .btn.soon { cursor: default; color: var(--muted); background: transparent; border-style: dashed; border-color: rgba(255,255,255,.18); }
+  .btn.soon:hover { transform: none; background: transparent; }
   .btn:focus-visible { outline: 3px solid var(--coral-hi); outline-offset: 3px; }
   .meta { margin-top: 16px; font-size: 0.88rem; color: var(--faint); }
 

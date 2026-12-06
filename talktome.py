@@ -1106,8 +1106,49 @@ class LLMCleaner:
 # Tray "Speed" presets. Measured on an NVIDIA T1200: each pass has a fixed cost set by the model's
 # encoder, almost independent of how long you spoke.
 # (distil-medium.en was tried too: faster, but it dropped whole sentences on long takes.)
-PILL_COLOR = "#e5484d"  # the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
-MIC_GRILLE = False       # faint lines across the tray mic so it reads as a microphone
+PILL_COLOR = "#e62a8f"  # rose magenta: the mic and the Listening dot (make_icon.py MIC_COLOR draws the app icon)
+BOLT_COLORS = ("#d48806", "#facc15")  # Fast-mode bolt on a light taskbar, on a dark one
+
+
+def draw_tray_icon(Image, ImageDraw, mic: str, light: bool, badge: str | None = None, bolt_colors=BOLT_COLORS):
+    """Tray mic drawn at 4x and scaled down (smooth edges, round line ends). light: light taskbar.
+    badge: "fast" (lightning bolt) or "voice" (green sound-wave dot)."""
+    k = 4
+    img = Image.new("RGBA", (64 * k, 64 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    S = lambda *v: tuple(int(round(x * k)) for x in v)  # noqa: E731
+    stand = "#3c3c43" if light else "#ececf0"   # soft charcoal / soft white rather than pure black / white
+    w = 4.5
+
+    def stroke(x1, y1, x2, y2):
+        d.line(S(x1, y1, x2, y2), fill=stand, width=int(w * k))
+        for x, y in ((x1, y1), (x2, y2)):  # round caps
+            d.ellipse(S(x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=stand)
+
+    # stand: U-shaped cradle, post, base
+    d.arc(S(14, 18, 50, 48), 0, 180, fill=stand, width=int(w * k))
+    for x in (14 + w / 2, 50 - w / 2):
+        d.ellipse(S(x - w / 2, 33 - w / 2, x + w / 2, 33 + w / 2), fill=stand)
+    stroke(32, 48, 32, 58)
+    stroke(23, 58.5, 41, 58.5)
+    # mic capsule with a highlight at the top left
+    d.rounded_rectangle(S(22, 5, 42, 39), radius=10 * k, fill=mic)
+    r, g, b = (int(mic[i:i + 2], 16) for i in (1, 3, 5))
+    hi = "#%02x%02x%02x" % tuple(int(c + (255 - c) * 0.5) for c in (r, g, b))
+    d.rounded_rectangle(S(25.5, 10, 29, 20), radius=int(1.75 * k), fill=hi)
+    if badge == "fast":
+        bl, bd = bolt_colors
+        bolt = [(50, 22), (34, 44), (44, 44), (38, 61), (59, 37), (49, 37), (55, 22)]
+        pts = [S(x, y) for x, y in bolt]
+        d.line(pts + pts[:2], fill=(0, 0, 0, 0), width=int(5 * k), joint="curve")  # a clear gap, not an outline
+        d.polygon(pts, fill=(0, 0, 0, 0))
+        d.polygon(pts, fill=bl if light else bd)
+    elif badge == "voice":
+        d.ellipse(S(35, 30, 63, 58), fill=(0, 0, 0, 0))  # clear gap around the badge
+        d.ellipse(S(37, 32, 61, 56), fill="#16a34a" if light else "#22c55e")
+        for x, h in ((43, 4), (47, 7.5), (51, 10), (55, 5.5)):
+            d.line(S(x, 44 - h, x, 44 + h), fill="white", width=int(2.5 * k))
+    return img.resize((64, 64), Image.LANCZOS)
 
 
 def light_taskbar() -> bool:
@@ -2730,30 +2771,11 @@ class App:
         return "\\" in name or "/" in name
 
     def _icon_image(self):
-        """Colored mic with its stand matched to the taskbar; in Fast mode a yellow lightning bolt badge sits in the bottom-right corner,
-        with your voice-trained model a green badge with a little sound wave."""
-        img = self._Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        d = self._ImageDraw.Draw(img)
+        """Rose magenta mic, stand matched to the taskbar; a lightning bolt in Fast mode, a green
+        sound-wave badge with your voice-trained model."""
         self._light = light = light_taskbar()
-        d.rounded_rectangle((22, 6, 42, 38), radius=10, fill=PILL_COLOR)
-        if MIC_GRILLE:
-            for y in (16, 22, 28):
-                d.line((26, y, 38, y), fill=(255, 255, 255, 150), width=2)
-        # Stand in the taskbar's text color: black on a light taskbar, white on a dark one.
-        stand = "#1a1a1a" if light else "white"
-        d.arc((14, 20, 50, 48), 0, 180, fill=stand, width=5)
-        d.line((32, 48, 32, 58), fill=stand, width=5)
-        d.line((22, 59, 42, 59), fill=stand, width=4)
-        if self._is_fast():
-            bolt = [(50, 22), (34, 44), (44, 44), (38, 61), (59, 37), (49, 37), (55, 22)]
-            d.line(bolt + [bolt[0], bolt[1]], fill="#ffffff" if light else "#000000", width=5, joint="curve")
-            d.polygon(bolt, fill="#facc15")
-        elif self._is_my_voice():
-            d.ellipse((35, 30, 63, 58), fill="#000000")
-            d.ellipse((38, 33, 60, 55), fill="#22c55e")
-            for x, h in ((43, 4), (47, 8), (51, 11), (55, 6)):   # sound-wave bars
-                d.line((x, 44 - h, x, 44 + h), fill="white", width=3)
-        return img
+        badge = "fast" if self._is_fast() else "voice" if self._is_my_voice() else None
+        return draw_tray_icon(self._Image, self._ImageDraw, PILL_COLOR, light, badge)
 
     def _watch_taskbar_theme(self) -> None:
         """Redraw the tray icon when you switch Windows between light and dark (a registry read every 5 s)."""

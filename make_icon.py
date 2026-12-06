@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 S = 1024
-MIC_COLOR = "#e5484d"  # keep in step with PILL_COLOR in talktome.py
+MIC_COLOR = "#e62a8f"  # keep in step with PILL_COLOR in talktome.py
 
 
 def lighten(hexcol: str, k: float = 0.45) -> str:

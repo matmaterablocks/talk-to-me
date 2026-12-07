@@ -74,7 +74,7 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 1.0.0 to 1.0.1
 Edit `%USERPROFILE%\TalkToMe\config.json`, then open **Talk To Me** from the Desktop or Start menu. If it's already running, that restarts it with the new settings.
 
 - `hotkey`: e.g. `["ctrl", "windows"]`, `["ctrl", "alt"]`, `["right ctrl"]`
-- `model`: `small.en` (Fast, the default for new installs: about 0.5 s after you let go) or `large-v3-turbo` (Accurate, about 1.5 s, a few fewer mistakes). Easiest to switch from the tray's Speed menu.
+- `model`: `large-v3-turbo` (Accurate, the default for new installs: about 1.5 s after you let go on longer takes, a few fewer mistakes) or `small.en` (Fast, about 0.5 s). Easiest to switch from the tray's Speed menu. Computers without an NVIDIA GPU use `small.en` for Accurate and `base.en` for Fast.
 - `vocabulary`: starter words used to create `words.txt` the first time (edit `words.txt` after that)
 - `output_mode`: `paste` (default) or `type` (for apps that block paste)
 - `release_tail_ms` (default 200): keeps listening this long after you let go, so a last word you're still finishing isn't cut off. The paste comes about 0.15 s later than with it off (measured: Fast went from about 0.45 s to 0.60 s after release); 0 turns it off. Also in the tray under **Catch clipped words**.

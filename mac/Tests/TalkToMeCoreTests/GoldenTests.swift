@@ -79,8 +79,9 @@ final class GoldenTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let s = Settings(folder: dir)
         XCTAssertEqual(s.string("hotkey"), "ctrl_option")
-        s["speed"] = "accurate"
-        XCTAssertEqual(Settings(folder: dir).string("speed"), "accurate")
+        XCTAssertEqual(s.string("speed"), "accurate")  // new installs start on Accurate (short phrases via Fast)
+        s["speed"] = "fast"
+        XCTAssertEqual(Settings(folder: dir).string("speed"), "fast")
         XCTAssertFalse(s.bool("keep_mic_ready"))
     }
 }

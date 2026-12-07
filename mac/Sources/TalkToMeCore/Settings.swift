@@ -7,9 +7,10 @@ public final class Settings {
         // Keys you hold to talk: "ctrl_option" (Control+Option), "fn" (the Fn/Globe key), "right_option",
         // "right_command", or "custom" (the keys in custom_keys, recorded with Talk keys > Choose my own...).
         "hotkey": "ctrl_option",
-        // Fast is the small English model (well under a second on Apple silicon); Accurate is large-v3 turbo.
-        // Switch any time with the menu or by adding Shift while you hold the talk keys.
-        "speed": "fast",
+        // Accurate (the default) is large-v3 turbo, but phrases under accurate_short_seconds go through Fast, the
+        // small English model (well under a second on Apple silicon). Until Accurate's one-time download is done,
+        // every take uses Fast. Switch any time with the menu or by adding Shift while you hold the talk keys.
+        "speed": "accurate",
         "fast_model": "openai_whisper-small.en",
         "accurate_model": "openai_whisper-large-v3-v20240930_turbo_632MB",
         // Accurate mode sends phrases shorter than this through Fast; "full_accurate" turns that off.

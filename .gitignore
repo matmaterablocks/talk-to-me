@@ -17,3 +17,4 @@ packaging/version_info.txt
 mac/.build/
 mac/dist/
 mac/.swiftpm/
+packaging/launcher/TalkToMe.exe

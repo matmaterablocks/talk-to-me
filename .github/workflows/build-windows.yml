@@ -2,16 +2,93 @@
 #   TalkToMe-Setup.exe   full installer (app + NVIDIA GPU libraries), for new installs and for IT
 #   TalkToMe-Update.exe  the same without the GPU libraries; what installed copies download to update
 #   SHA256SUMS.txt       checksums; the app's updater refuses an installer that doesn't match
+#   TalkToMe.exe         (launcher job) the small launcher that script installs (TalkToMe.zip) start the app with,
+#                        so Windows shows "Talk To Me" rather than "Python" for the microphone
 # Runs on pushes to branches (so a PR shows whether the installer still builds), by hand, and from release.yml.
 name: Build Windows installer
 on:
   push:
     branches-ignore: [main]
-    paths: [talktome.py, updater.py, read_aloud_scripts.py, requirements.txt, VERSION, talktome.ico,
+    paths: [talktome.py, updater.py, read_aloud_scripts.py, requirements.txt, VERSION, talktome.ico, install.ps1,
             packaging/**, .github/workflows/build-windows.yml]
   workflow_dispatch:
   workflow_call:
 jobs:
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build TalkToMe.exe (launcher for script installs)
+        shell: bash
+        run: |
+          command -v gcc windres || { choco install mingw -y --no-progress; export PATH="/c/ProgramData/mingw64/mingw64/bin:$PATH"; }
+          CC=gcc WINDRES=windres packaging/launcher/build.sh
+
+      - name: Test it inside a venv, the way script installs use it
+        run: |
+          $exe = "packaging\launcher\TalkToMe.exe"
+          $info = (Get-Item $exe).VersionInfo
+          "FileDescription=$($info.FileDescription) ProductName=$($info.ProductName) FileVersion=$($info.FileVersion)"
+          if ($info.FileDescription -ne "Talk To Me") { throw "FileDescription should be 'Talk To Me'" }
+          if ($info.FileVersion -ne (Get-Content VERSION -Raw).Trim()) { throw "FileVersion doesn't match VERSION" }
+
+          python -m venv build\venv
+          build\venv\Scripts\python.exe -m pip install -q numpy sounddevice
+          Copy-Item $exe build\venv\Scripts\TalkToMe.exe
+          @'
+          import sys, os, ctypes, tkinter, numpy, sounddevice
+          from pathlib import Path
+          tkinter.Tcl()
+          out = Path(sys.argv[1])
+          lines = [f"executable={sys.executable}", f"prefix={sys.prefix}", f"base_prefix={sys.base_prefix}",
+                   f"numpy={numpy.__version__}", f"portaudio={sounddevice.get_portaudio_version()[1]}",
+                   f"stdout={sys.stdout}", f"pyvenv_launcher={os.environ.get('__PYVENV_LAUNCHER__')}"]
+          out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          ok = Path(sys.executable).name == "TalkToMe.exe" and sys.prefix != sys.base_prefix and sys.stdout is None
+          sys.exit(0 if ok else 3)
+          '@ | Set-Content build\check.py -Encoding utf8
+
+          # Started from a process that has __PYVENV_LAUNCHER__ set (as the old pythonw.exe start does).
+          $env:__PYVENV_LAUNCHER__ = "C:\nowhere\pythonw.exe"
+          $p = Start-Process build\venv\Scripts\TalkToMe.exe -Wait -PassThru -ArgumentList "`"$PWD\build\check.py`"", "`"$PWD\build\check.txt`""
+          Remove-Item Env:__PYVENV_LAUNCHER__
+          Get-Content build\check.txt
+          if ($p.ExitCode -ne 0) { throw "launcher test failed (exit $($p.ExitCode))" }
+          if (Select-String -Path build\check.txt -Pattern "pyvenv_launcher=C:" -Quiet) { throw "__PYVENV_LAUNCHER__ leaked into Python" }
+
+          # One process: Python runs inside TalkToMe.exe (no python.exe child, unlike venv\Scripts\pythonw.exe).
+          Set-Content build\sleep.py "import time; time.sleep(20)"
+          $p = Start-Process build\venv\Scripts\TalkToMe.exe -PassThru -ArgumentList "`"$PWD\build\sleep.py`""
+          Start-Sleep 5
+          $kids = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)"
+          if ($kids) { throw "TalkToMe.exe started a child process: $($kids.Name)" }
+          if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { throw "TalkToMe.exe exited early" }
+          Stop-Process -Id $p.Id -Force
+
+          # If Python can't be loaded (here: pyvenv.cfg names a version that isn't installed), it hands over to
+          # pythonw.exe beside it, so the app still starts.
+          New-Item -ItemType Directory -Force build\fake\Scripts | Out-Null
+          (Get-Content build\venv\pyvenv.cfg) -replace '^(version(_info)?\s*=\s*).*', '${1}3.99.0' | Set-Content build\fake\pyvenv.cfg
+          Copy-Item $exe build\fake\Scripts\TalkToMe.exe
+          Copy-Item build\venv\Scripts\pythonw.exe build\fake\Scripts\pythonw.exe
+          $p = Start-Process build\fake\Scripts\TalkToMe.exe -Wait -PassThru -ArgumentList "-c", "`"import os; open(r'$PWD\build\fallback.txt','w').write(os.environ.get('TALKTOME_NO_LAUNCHER',''))`""
+          if ($p.ExitCode -ne 0 -or (Get-Content build\fallback.txt) -ne "1") { throw "fallback to pythonw.exe didn't work" }
+          Write-Host "Launcher works."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-launcher
+          path: packaging/launcher/TalkToMe.exe
+          if-no-files-found: error
+
   build:
     runs-on: windows-2022
     timeout-minutes: 120

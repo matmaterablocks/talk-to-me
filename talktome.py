@@ -276,8 +276,62 @@ def apply_pending_update() -> None:
         log.exception("Could not install the downloaded update")
 
 
+# --------------------------------------------------------------------------- Branded launcher
+LAUNCHER = "TalkToMe.exe"
+
+
+def use_branded_launcher() -> None:
+    """Script installs: makes sure the app runs as venv\\Scripts\\TalkToMe.exe (packaging/launcher), so
+    Windows lists "Talk To Me", not "Python", for the microphone. Started any other way (an older shortcut
+    to pythonw.exe), it points the shortcuts at TalkToMe.exe and hands over to it. Costs one small file
+    compare at startup; nothing while you dictate."""
+    if FROZEN or sys.platform != "win32" or len(sys.argv) > 1 or sys.prefix == sys.base_prefix:
+        return
+    src, dst = APP_DIR / LAUNCHER, Path(sys.prefix) / "Scripts" / LAUNCHER
+    if not src.is_file():
+        return
+    try:
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            old = dst.with_name("TalkToMe.old.exe")
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass  # still running from before an update; removed next time
+            if dst.exists():
+                dst.replace(old)  # Windows lets a running .exe be renamed, not overwritten
+            import shutil
+            shutil.copy2(src, dst)
+            log.info("Installed %s %s", LAUNCHER, APP_VERSION)
+    except OSError as e:
+        log.warning("Could not install %s: %s", LAUNCHER, e)
+        return
+    if Path(sys.executable).name.lower() == LAUNCHER.lower() or os.environ.get("TALKTOME_NO_LAUNCHER"):
+        return
+    import subprocess
+    no_window, detached = 0x08000000, 0x00000008 | 0x00000200
+    lnk = str(dst).replace("'", "''")
+    ps = ("$ws = New-Object -ComObject WScript.Shell; foreach ($f in 'Startup','Programs','Desktop') { "
+          "$p = Join-Path ([Environment]::GetFolderPath($f)) 'Talk To Me.lnk'; if (Test-Path $p) { "
+          "$s = $ws.CreateShortcut($p); if ($s.TargetPath -like '*\\pythonw.exe' -and $s.Arguments -like '*talktome.py*') "
+          f"{{ $s.TargetPath = '{lnk}'; $s.Save() }} }} }}")
+    try:
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                         creationflags=no_window, close_fds=True)
+        env = {k: v for k, v in os.environ.items() if k.upper() != "__PYVENV_LAUNCHER__"}
+        env["TALKTOME_NO_LAUNCHER"] = "1"  # if TalkToMe.exe can't start Python it runs pythonw.exe: no loop
+        subprocess.Popen([str(dst), str(APP_DIR / "talktome.py")], cwd=str(APP_DIR), env=env,
+                         close_fds=True, creationflags=detached)
+    except OSError as e:
+        log.warning("Could not start %s: %s", LAUNCHER, e)
+        return
+    log.info("Handing over to %s.", LAUNCHER)
+    logging.shutdown()
+    os._exit(0)
+
+
 if __name__ == "__main__":
     apply_pending_update()
+    use_branded_launcher()
 
 
 # --------------------------------------------------------------------------- CUDA DLLs
@@ -3010,7 +3064,7 @@ def _force_stop_old() -> None:
         return
     import subprocess
     script = str(Path(__file__).resolve()).replace("'", "''")
-    cmd = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" | "
+    cmd = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe' or Name='TalkToMe.exe'\" | "
            f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{script}') "
            f"-and $_.ProcessId -notin {os.getpid()},{os.getppid()} }} | "  # ppid: the venv's launcher stub
            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")

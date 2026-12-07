@@ -22,6 +22,8 @@ jobs:
         working-directory: rust
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Short path: whisper.cpp's Vulkan shader build nests deep enough to pass Windows' 260-char limit.
+      CARGO_TARGET_DIR: C:\t
       # Portable CPU code (the CI machine's -march=native could crash on older laptops).
       GGML_NATIVE: "OFF"
       GGML_AVX: "ON"
@@ -35,7 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
+          workspaces: rust -> C:\t
           key: ${{ matrix.backend }}
       - if: matrix.backend == 'vulkan'
         uses: jakoch/install-vulkan-sdk-action@v1
@@ -59,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          Copy-Item target/release/TalkToMe.exe out/
+          Copy-Item "$env:CARGO_TARGET_DIR\release\TalkToMe.exe" out/
           if ('${{ matrix.backend }}' -eq 'cuda') { Copy-Item "$env:CUDA_PATH\bin\cudart64_12.dll" out/ }
           Get-ChildItem out | ForEach-Object { '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
       - uses: actions/upload-artifact@v4

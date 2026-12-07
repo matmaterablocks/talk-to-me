@@ -54,6 +54,8 @@ pub fn run(args: &[String]) -> i32 {
         "vulkan"
     };
     println!("{model} [{backend}] loaded + warmed in {:.2} s", t.elapsed().as_secs_f32());
+    #[cfg(feature = "whisper")]
+    println!("{}", whisper_rs::print_system_info());
     for clip in clips {
         let audio = match read_wav(clip) {
             Ok(a) => a,
@@ -62,22 +64,26 @@ pub fn run(args: &[String]) -> i32 {
                 continue;
             }
         };
-        let mut times = Vec::new();
-        let mut text = String::new();
-        for _ in 0..6 {
-            let t = Instant::now();
-            text = stt.transcribe(&audio).unwrap_or_else(|e| e);
-            times.push(t.elapsed().as_secs_f64());
+        for trim in [true, false] {
+            stt.trim = trim;
+            let mut times = Vec::new();
+            let mut text = String::new();
+            for _ in 0..6 {
+                let t = Instant::now();
+                text = stt.transcribe(&audio).unwrap_or_else(|e| e);
+                times.push(t.elapsed().as_secs_f64());
+            }
+            let mut rest = times[1..].to_vec();
+            rest.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!(
+                "{:5.1} s clip {}  median {:.3} s  min {:.3} s  | {}",
+                audio.len() as f32 / 16_000.0,
+                if trim { "trimmed" } else { "30 s   " },
+                rest[rest.len() / 2],
+                rest[0],
+                text.chars().take(70).collect::<String>()
+            );
         }
-        let mut rest = times[1..].to_vec();
-        rest.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        println!(
-            "{:5.1} s clip  median {:.3} s  min {:.3} s  | {}",
-            audio.len() as f32 / 16_000.0,
-            rest[rest.len() / 2],
-            rest[0],
-            text.chars().take(70).collect::<String>()
-        );
     }
     0
 }

@@ -9,6 +9,7 @@ pub const GPU_BUILD: bool = cfg!(any(feature = "cuda", feature = "vulkan"));
 pub struct Transcriber {
     state: whisper_rs::WhisperState,
     threads: i32,
+    pub trim: bool,
     language: String,
     prompt: String,
 }
@@ -27,7 +28,13 @@ impl Transcriber {
             .map_err(|e| format!("couldn't load model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| e.to_string())?;
         let threads = if cfg.threads > 0 { cfg.threads as i32 } else { physical_cores() };
-        let mut t = Self { state, threads, language: cfg.language.clone(), prompt: cfg.initial_prompt.clone() };
+        let mut t = Self {
+            state,
+            threads,
+            trim: cfg.trim_encoder,
+            language: cfg.language.clone(),
+            prompt: cfg.initial_prompt.clone(),
+        };
         let _ = t.transcribe(&vec![0.0; crate::audio::WHISPER_RATE as usize]); // warm-up
         Ok(t)
     }
@@ -57,6 +64,11 @@ impl Transcriber {
         } else {
             audio
         };
+        if self.trim {
+            // 50 encoder frames per second of audio, plus margin; 1500 = the full 30 s window.
+            let secs = audio.len() as f32 / crate::audio::WHISPER_RATE as f32;
+            p.set_audio_ctx(((secs * 50.0) as i32 + 64).min(1500));
+        }
         self.state.full(p, audio).map_err(|e| e.to_string())?;
         let mut text = String::new();
         for seg in self.state.as_iter() {
@@ -69,7 +81,9 @@ impl Transcriber {
 }
 
 #[cfg(not(feature = "whisper"))]
-pub struct Transcriber;
+pub struct Transcriber {
+    pub trim: bool,
+}
 
 #[cfg(not(feature = "whisper"))]
 impl Transcriber {

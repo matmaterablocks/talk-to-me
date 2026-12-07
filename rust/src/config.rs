@@ -27,6 +27,9 @@ pub struct Config {
     pub threads: u32,
     /// Use the GPU when the build has CUDA or Vulkan.
     pub use_gpu: bool,
+    /// Size the encoder to the take instead of a fixed 30 s window (much faster on short takes;
+    /// the Python app does the same with chunk_length). Turn off if short takes come out wrong.
+    pub trim_encoder: bool,
     /// whisper.cpp flash attention on the GPU (usually faster).
     pub flash_attn: bool,
     /// Words that help Whisper spell names (same idea as words.txt in the Python app).
@@ -47,6 +50,7 @@ impl Default for Config {
             threads: 0,
             use_gpu: true,
             flash_attn: true,
+            trim_encoder: true,
             initial_prompt: String::new(),
         }
     }

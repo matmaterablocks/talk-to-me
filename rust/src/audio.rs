@@ -70,9 +70,11 @@ impl Recorder {
             cpal::SampleFormat::I16 => device.build_input_stream(
                 config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    push(&mut data
-                        .chunks(channels)
-                        .map(|f| f.iter().map(|&v| v as f32 / 32768.0).sum::<f32>() / channels as f32))
+                    push(
+                        &mut data
+                            .chunks(channels)
+                            .map(|f| f.iter().map(|&v| v as f32 / 32768.0).sum::<f32>() / channels as f32),
+                    )
                 },
                 err,
                 None,

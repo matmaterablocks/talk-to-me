@@ -10,10 +10,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub enum Event {
     /// Combo went down; the window that had focus at that moment gets the text.
     /// (HWND carried as usize so it can cross threads.)
-    Start { target: usize },
+    Start {
+        target: usize,
+    },
     Stop,
     /// Shift pressed with Ctrl+Win: switch Fast/Accurate. That take isn't dictated.
     Toggle,
+    /// Tray menu: pick Fast (true) or Accurate (false).
+    SetFast(bool),
+    /// Tray menu: Full accurate on/off.
+    ToggleFullAccurate,
 }
 
 static TX: OnceLock<Sender<Event>> = OnceLock::new();
@@ -27,7 +33,7 @@ struct Keys {
 }
 static mut KEYS: Keys = Keys { ctrl: false, win: false, shift: false, active: false, toggled: false };
 
-fn emit(ev: Event) {
+pub fn emit(ev: Event) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(ev);
     }
@@ -39,9 +45,7 @@ const VK_MASK: u16 = 0xE8;
 fn send_mask() {
     let mk = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VK_MASK, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-        },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MASK, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
     };
     let inputs = [mk(0), mk(KEYEVENTF_KEYUP)];
     unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
@@ -83,6 +87,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 /// Installs the hook and runs the message loop on this thread (the hook needs one). Never returns.
 pub fn run(events: Sender<Event>) -> ! {
     TX.set(events).ok();
+    crate::ui::init();
     unsafe {
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
         assert!(!h.is_null(), "couldn't install keyboard hook");

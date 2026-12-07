@@ -87,8 +87,15 @@ fn physical_cores() -> i32 {
 
 /// Whisper's stock phrases on silence or noise ("Thank you.", "you"). Dropped on short takes.
 const HALLUCINATIONS: &[&str] = &[
-    "thank you.", "thanks for watching!", "thank you for watching.", "you", "bye.",
-    "thanks for watching.", ".", "thank you so much for watching!", "subtitles by the amara.org community",
+    "thank you.",
+    "thanks for watching!",
+    "thank you for watching.",
+    "you",
+    "bye.",
+    "thanks for watching.",
+    ".",
+    "thank you so much for watching!",
+    "subtitles by the amara.org community",
 ];
 
 pub fn is_junk(text: &str, samples: usize) -> bool {

@@ -34,13 +34,15 @@ try q8_0 vs q5_0 and flash attention before moving on.
 - Paste into the window where talking started (refocus if needed), clipboard restored after
 - Fast / Accurate: both models loaded at start, Ctrl+Win+Shift switches (that take isn't dictated, mode is saved),
   adaptive Accurate (takes under 3 s go through Fast), `full_accurate` setting; Whisper's "Thank you." junk dropped
+- Pill (Loading / Listening ● or ⚡ / Transcribing, coral, bottom-centre of the screen you're on, never takes focus)
+  and tray icon (Accurate / Fast / Full accurate / Open settings file / Quit); app icon + version info embedded in the exe
 - Settings in `%APPDATA%\TalkToMe-rs\config.json` (separate from the Python app's)
 - CI: Windows build + tests, CPU-only exe as a workflow artifact
 
 ## Still to port, in order
 
 1. ~~Fast / Accurate~~ (done; first start on Fast while Accurate downloads comes with the installer)
-2. **Pill overlay** (Listening / ⚡ / working), tray icon + menu, coral icon
+2. ~~Pill + tray~~ (done; still to add: Fast bolt badge on the tray icon, light/dark taskbar icon)
 3. **Hands-free**: double-tap latch, Ctrl+Win+Space, any key / click stops, Esc cancels, 5-min limit
 4. **Paste guard** + scratchpad when the start window is gone; stuck-key checks
 5. **Text pipeline**: local cleanup, numbers, spoken punctuation, voice formatting (lists, bold), HTML + Markdown clipboard

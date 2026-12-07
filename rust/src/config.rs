@@ -7,8 +7,16 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// Path to a whisper.cpp ggml model, e.g. ggml-small.en.bin (Fast) or ggml-large-v3-turbo-q5_0.bin (Accurate).
-    pub model: PathBuf,
+    /// whisper.cpp ggml models. Fast is always loaded; Accurate is loaded too when its file exists,
+    /// so Ctrl+Win+Shift switches instantly.
+    pub fast_model: PathBuf,
+    pub accurate_model: PathBuf,
+    /// "accurate" or "fast". Saved when you switch with Ctrl+Win+Shift.
+    pub mode: String,
+    /// In Accurate, takes shorter than this go through Fast (same words on a short phrase, ~1 s sooner).
+    pub accurate_short_seconds: f32,
+    /// Use Accurate even for short phrases.
+    pub full_accurate: bool,
     /// Spoken language ("en"), or "auto".
     pub language: String,
     /// Audio kept from just before the hotkey went down, so first words aren't clipped.
@@ -26,7 +34,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: app_dir().join("models").join("ggml-small.en.bin"),
+            fast_model: app_dir().join("models").join("ggml-small.en.bin"),
+            accurate_model: app_dir().join("models").join("ggml-large-v3-turbo-q5_0.bin"),
+            mode: "accurate".into(),
+            accurate_short_seconds: 3.0,
+            full_accurate: false,
             language: "en".into(),
             preroll_ms: 400,
             release_tail_ms: 200,
@@ -51,9 +63,13 @@ pub fn load() -> Config {
         }),
         Err(_) => {
             let cfg = Config::default();
-            let _ = std::fs::create_dir_all(app_dir());
-            let _ = std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap());
+            save(&cfg);
             cfg
         }
     }
+}
+
+pub fn save(cfg: &Config) {
+    let _ = std::fs::create_dir_all(app_dir());
+    let _ = std::fs::write(app_dir().join("config.json"), serde_json::to_string_pretty(cfg).unwrap());
 }

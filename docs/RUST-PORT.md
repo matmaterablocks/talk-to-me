@@ -32,12 +32,14 @@ try q8_0 vs q5_0 and flash attention before moving on.
 - Mic always open, 400 ms pre-roll, 200 ms release tail
 - whisper.cpp transcription, greedy, no previous-text conditioning, model warmed up at start
 - Paste into the window where talking started (refocus if needed), clipboard restored after
+- Fast / Accurate: both models loaded at start, Ctrl+Win+Shift switches (that take isn't dictated, mode is saved),
+  adaptive Accurate (takes under 3 s go through Fast), `full_accurate` setting; Whisper's "Thank you." junk dropped
 - Settings in `%APPDATA%\TalkToMe-rs\config.json` (separate from the Python app's)
 - CI: Windows build + tests, CPU-only exe as a workflow artifact
 
 ## Still to port, in order
 
-1. **Fast / Accurate**: both models loaded, Ctrl+Win+Shift toggle, adaptive Accurate (short takes via Fast), Full accurate setting
+1. ~~Fast / Accurate~~ (done; first start on Fast while Accurate downloads comes with the installer)
 2. **Pill overlay** (Listening / ⚡ / working), tray icon + menu, coral icon
 3. **Hands-free**: double-tap latch, Ctrl+Win+Space, any key / click stops, Esc cancels, 5-min limit
 4. **Paste guard** + scratchpad when the start window is gone; stuck-key checks
@@ -62,6 +64,7 @@ cd rust
 cargo build --release                 # CPU
 cargo build --release --features cuda # NVIDIA (needs CUDA toolkit + cmake + LLVM)
 ```
-Put a ggml model at `%APPDATA%\TalkToMe-rs\models\ggml-small.en.bin`
-(from https://huggingface.co/ggerganov/whisper.cpp) or set `model` in config.json.
+Put ggml models in `%APPDATA%\TalkToMe-rs\models\` (from https://huggingface.co/ggerganov/whisper.cpp):
+`ggml-small.en.bin` (Fast, required) and `ggml-large-v3-turbo-q5_0.bin` (Accurate, optional),
+or set `fast_model` / `accurate_model` in config.json.
 Debug builds keep a console window showing load time and per-take timings.

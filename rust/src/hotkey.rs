@@ -12,16 +12,26 @@ pub enum Event {
     /// (HWND carried as usize so it can cross threads.)
     Start { target: usize },
     Stop,
+    /// Shift pressed with Ctrl+Win: switch Fast/Accurate. That take isn't dictated.
+    Toggle,
 }
 
-static TX: OnceLock<Sender<(bool, usize)>> = OnceLock::new();
+static TX: OnceLock<Sender<Event>> = OnceLock::new();
 
 struct Keys {
     ctrl: bool,
     win: bool,
+    shift: bool,
     active: bool,
+    toggled: bool,
 }
-static mut KEYS: Keys = Keys { ctrl: false, win: false, active: false };
+static mut KEYS: Keys = Keys { ctrl: false, win: false, shift: false, active: false, toggled: false };
+
+fn emit(ev: Event) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(ev);
+    }
+}
 
 /// Unassigned virtual key, sent before Win is released so Windows doesn't open the Start menu.
 const VK_MASK: u16 = 0xE8;
@@ -46,6 +56,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             let keys = &mut *std::ptr::addr_of_mut!(KEYS);
             match vk {
                 VK_LCONTROL | VK_RCONTROL | VK_CONTROL => keys.ctrl = down,
+                VK_LSHIFT | VK_RSHIFT | VK_SHIFT => keys.shift = down,
                 VK_LWIN | VK_RWIN => {
                     if !down && keys.active {
                         send_mask();
@@ -57,10 +68,12 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             let held = keys.ctrl && keys.win;
             if held != keys.active {
                 keys.active = held;
-                let target = if held { GetForegroundWindow() as usize } else { 0 };
-                if let Some(tx) = TX.get() {
-                    let _ = tx.send((held, target));
-                }
+                keys.toggled = false;
+                emit(if held { Event::Start { target: GetForegroundWindow() as usize } } else { Event::Stop });
+            }
+            if keys.active && keys.shift && !keys.toggled {
+                keys.toggled = true; // once per press
+                emit(Event::Toggle);
             }
         }
     }
@@ -69,16 +82,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 
 /// Installs the hook and runs the message loop on this thread (the hook needs one). Never returns.
 pub fn run(events: Sender<Event>) -> ! {
-    let (tx, rx) = std::sync::mpsc::channel::<(bool, usize)>();
-    TX.set(tx).ok();
-    std::thread::spawn(move || {
-        for (start, target) in rx {
-            let ev = if start { Event::Start { target } } else { Event::Stop };
-            if events.send(ev).is_err() {
-                break;
-            }
-        }
-    });
+    TX.set(events).ok();
     unsafe {
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
         assert!(!h.is_null(), "couldn't install keyboard hook");

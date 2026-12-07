@@ -2,12 +2,12 @@
 # Separate from the Python app's builds and releases; it never publishes anything.
 name: Build Rust app
 on:
-  push:
-    branches-ignore: [main]
-    paths: [rust/**, .github/workflows/build-rust.yml]
   pull_request:
     paths: [rust/**, .github/workflows/build-rust.yml]
   workflow_dispatch:
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   windows:
     runs-on: windows-2022

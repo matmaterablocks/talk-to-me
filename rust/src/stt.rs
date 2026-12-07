@@ -13,14 +13,15 @@ pub struct Transcriber {
 
 #[cfg(feature = "whisper")]
 impl Transcriber {
-    pub fn load(cfg: &Config) -> Result<Self, String> {
+    pub fn load(cfg: &Config, model: &std::path::Path) -> Result<Self, String> {
         use whisper_rs::{WhisperContext, WhisperContextParameters};
-        whisper_rs::install_logging_hooks(); // keep whisper.cpp's chatter out of the console
+        static HOOKS: std::sync::Once = std::sync::Once::new();
+        HOOKS.call_once(whisper_rs::install_logging_hooks); // keep whisper.cpp's chatter out of the console
         let mut params = WhisperContextParameters::default();
         params.use_gpu(cfg.use_gpu && cfg!(feature = "cuda"));
         params.flash_attn = cfg.use_gpu && cfg!(feature = "cuda");
-        let ctx = WhisperContext::new_with_params(&cfg.model, params)
-            .map_err(|e| format!("couldn't load model {}: {e}", cfg.model.display()))?;
+        let ctx = WhisperContext::new_with_params(model, params)
+            .map_err(|e| format!("couldn't load model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| e.to_string())?;
         let threads = if cfg.threads > 0 { cfg.threads as i32 } else { physical_cores() };
         let mut t = Self { state, threads, language: cfg.language.clone(), prompt: cfg.initial_prompt.clone() };
@@ -69,7 +70,7 @@ pub struct Transcriber;
 
 #[cfg(not(feature = "whisper"))]
 impl Transcriber {
-    pub fn load(_: &Config) -> Result<Self, String> {
+    pub fn load(_: &Config, _: &std::path::Path) -> Result<Self, String> {
         Err("built without the `whisper` feature".into())
     }
     pub fn transcribe(&mut self, _: &[f32]) -> Result<String, String> {
@@ -82,4 +83,25 @@ fn physical_cores() -> i32 {
     // Logical / 2 matches hyper-threaded laptops (the Python app's cpu_threads = physical cores).
     let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     (logical / 2).max(1) as i32
+}
+
+/// Whisper's stock phrases on silence or noise ("Thank you.", "you"). Dropped on short takes.
+const HALLUCINATIONS: &[&str] = &[
+    "thank you.", "thanks for watching!", "thank you for watching.", "you", "bye.",
+    "thanks for watching.", ".", "thank you so much for watching!", "subtitles by the amara.org community",
+];
+
+pub fn is_junk(text: &str, samples: usize) -> bool {
+    let t = text.trim().to_lowercase();
+    t.is_empty() || (samples < 2 * crate::audio::WHISPER_RATE as usize && HALLUCINATIONS.contains(&t.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn junk_only_on_short_takes() {
+        assert!(super::is_junk("Thank you.", 16_000));
+        assert!(!super::is_junk("Thank you.", 48_000));
+        assert!(!super::is_junk("Send it", 16_000));
+    }
 }

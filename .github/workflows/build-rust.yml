@@ -30,8 +30,9 @@ jobs:
       GGML_AVX2: "ON"
       GGML_FMA: "ON"
       GGML_F16C: "ON"
-      # Turing (T1200, RTX 20xx) and newer; widen before shipping.
-      CMAKE_CUDA_ARCHITECTURES: "75;86;89"
+      # Turing only (T1200, RTX 20xx; newer cards run it through the driver's JIT) to keep CI builds
+      # under ~20 min while testing. Widen to "75;86;89;120" before shipping.
+      CMAKE_CUDA_ARCHITECTURES: "75"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

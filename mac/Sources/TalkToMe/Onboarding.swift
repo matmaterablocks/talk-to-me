@@ -33,14 +33,14 @@ struct SetupView: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Talk To Me").font(.title2.bold())
-                    Text("Hold a key, talk, let go. Your words appear where your cursor is.")
+                    Text("Hold, talk, let go. Your words appear where you type.")
                         .foregroundColor(.secondary)
                 }
             }
             step(done: model.mic == .authorized, title: "1. Microphone",
                  detail: model.mic == .denied || model.mic == .restricted
-                    ? "Turned off for Talk To Me. Open settings and switch it on."
-                    : "So Talk To Me can hear you while you hold the talk keys.") {
+                    ? "Switch it on in settings."
+                    : "So it can hear you.") {
                 if model.mic == .notDetermined {
                     Button("Allow microphone") { Recorder.requestPermission { _ in model.refresh() } }
                 } else if model.mic != .authorized {
@@ -49,11 +49,8 @@ struct SetupView: View {
             }
             step(done: model.trusted, title: "2. Accessibility",
                  detail: model.justUpdated && !model.trusted
-                    ? "Talk To Me was just updated, and macOS turns this permission off after every update (the app "
-                        + "isn't signed by Apple). It may still look switched on: in the list, switch Talk To Me off, then on again."
-                    : "So Talk To Me can notice the talk keys and paste for you. In the list, switch on Talk To Me. "
-                        + "If it's already on (from an older version), switch it off and on again. If it isn't in the list, "
-                        + "click +, then pick Talk To Me in Applications.") {
+                    ? "After an update, switch Talk To Me off and on."
+                    : "Switch Talk To Me on. If it's already on, switch it off and on.") {
                 if !model.trusted {
                     Button("Open settings") {
                         Hotkey.askForTrust()
@@ -62,20 +59,17 @@ struct SetupView: View {
                 }
             }
             step(done: model.modelReady, title: "3. Speech model",
-                 detail: model.modelError.map { "Couldn't download: \($0). Check the internet connection; it retries when you reopen this window." }
-                    ?? (model.modelReady ? "Ready. It runs on this Mac; nothing you say leaves it."
-                        : "A one-time download (about 500 MB). After that it works offline.")) {
+                 detail: model.modelError != nil ? "Couldn't download. Check the internet and reopen Talk To Me."
+                    : (model.modelReady ? "Ready." : "One-time download, about 500 MB.")) {
                 if !model.modelReady && model.modelError == nil {
                     ProgressView(value: model.modelProgress).frame(width: 120)
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("How to use it").font(.headline)
-                Text("Hold \(model.hotkeyLabel), talk, then let go.")
-                Text("Add Shift while holding to switch Fast / Accurate. Pick other talk keys, or choose your own, in the menu bar icon > Talk keys.")
-                    .foregroundColor(.secondary)
+                Text("Hold \(model.hotkeyLabel) and talk.").font(.headline)
+                Text("Other keys: menu bar icon > Talk keys.").foregroundColor(.secondary)
                 if model.usesFn {
-                    Text("Using Fn: in System Settings > Keyboard, set \"Press \u{1F310} key to\" to \"Do Nothing\".")
+                    Text("Fn: in Keyboard settings, set \"Press \u{1F310} key to\" to \"Do Nothing\".")
                         .foregroundColor(.secondary)
                 }
             }
@@ -90,7 +84,7 @@ struct SetupView: View {
                     model.refresh()
                 }))
             HStack {
-                Text("Privacy: speech is turned into text on this Mac. Nothing you say is saved or sent anywhere.")
+                Text("Nothing you say is saved or sent anywhere.")
                     .font(.footnote).foregroundColor(.secondary)
                 Spacer()
                 Button(model.allSet ? "Done" : "Close") { onDone() }.keyboardShortcut(.defaultAction)

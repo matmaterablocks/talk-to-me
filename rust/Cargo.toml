@@ -16,6 +16,8 @@ default = ["whisper"]
 whisper = ["dep:whisper-rs"]
 # NVIDIA GPU via whisper.cpp's CUDA backend (needs the CUDA toolkit at build time).
 cuda = ["whisper", "whisper-rs/cuda"]
+# Any GPU (NVIDIA, AMD, Intel) through the graphics driver; no extra runtime DLLs.
+vulkan = ["whisper", "whisper-rs/vulkan"]
 
 [dependencies]
 whisper-rs = { version = "0.16", optional = true }

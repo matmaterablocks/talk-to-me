@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod bench;
 mod config;
 mod stt;
 
@@ -25,6 +26,11 @@ fn pick_accurate(cfg: &config::Config, have_accurate: bool, samples: usize) -> b
 #[cfg(windows)]
 fn main() {
     use std::time::{Duration, Instant};
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--bench") {
+        std::process::exit(bench::run(&args[1..]));
+    }
 
     let (tx, rx) = std::sync::mpsc::channel();
     // Models load here while the tray icon and pill come up on the main thread.

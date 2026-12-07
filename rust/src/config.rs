@@ -25,8 +25,10 @@ pub struct Config {
     pub release_tail_ms: u32,
     /// CPU threads for whisper.cpp. 0 = physical cores (what the Python app found fastest).
     pub threads: u32,
-    /// Use the GPU when the build has CUDA.
+    /// Use the GPU when the build has CUDA or Vulkan.
     pub use_gpu: bool,
+    /// whisper.cpp flash attention on the GPU (usually faster).
+    pub flash_attn: bool,
     /// Words that help Whisper spell names (same idea as words.txt in the Python app).
     pub initial_prompt: String,
 }
@@ -44,6 +46,7 @@ impl Default for Config {
             release_tail_ms: 200,
             threads: 0,
             use_gpu: true,
+            flash_attn: true,
             initial_prompt: String::new(),
         }
     }

@@ -1,5 +1,6 @@
-# Builds the Rust rewrite (rust/) on Windows: tests + a CPU-only release exe as a downloadable artifact.
-# Separate from the Python app's builds and releases; it never publishes anything.
+# Builds the Rust rewrite (rust/) on Windows: tests + release exes as downloadable artifacts,
+# one per speech backend (cpu, vulkan = any GPU, cuda = NVIDIA). Separate from the Python app's builds
+# and releases; it never publishes anything.
 name: Build Rust app
 on:
   pull_request:
@@ -11,24 +12,57 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, vulkan, cuda]
     defaults:
       run:
         working-directory: rust
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Portable CPU code (the CI machine's -march=native could crash on older laptops).
+      GGML_NATIVE: "OFF"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      # Turing (T1200, RTX 20xx) and newer; widen before shipping.
+      CMAKE_CUDA_ARCHITECTURES: "75;86;89"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - run: cargo test --release
-      - run: cargo build --release
-      - name: Size
+          key: ${{ matrix.backend }}
+      - if: matrix.backend == 'vulkan'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: false
+          cache: true
+          stripdown: true
+      - if: matrix.backend == 'cuda'
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.9.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+      - name: Features
+        shell: bash
+        run: echo "FEATURES=${{ matrix.backend != 'cpu' && format('--features {0}', matrix.backend) || '' }}" >> $GITHUB_ENV
+      - run: cargo test --release ${{ env.FEATURES }}
+        if: matrix.backend != 'cuda'  # the runner has no NVIDIA driver to load CUDA test binaries
+      - run: cargo build --release ${{ env.FEATURES }}
+      - name: Collect
         shell: pwsh
-        run: "'{0:N1} MB' -f ((Get-Item target/release/TalkToMe.exe).Length / 1MB)"
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/TalkToMe.exe out/
+          if ('${{ matrix.backend }}' -eq 'cuda') { Copy-Item "$env:CUDA_PATH\bin\cudart64_12.dll" out/ }
+          Get-ChildItem out | ForEach-Object { '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
       - uses: actions/upload-artifact@v4
         with:
-          name: TalkToMe-rust-cpu
-          path: rust/target/release/TalkToMe.exe
+          name: TalkToMe-rust-${{ matrix.backend }}
+          path: rust/out/

@@ -1,0 +1,83 @@
+//! `TalkToMe.exe --bench <model.bin> <clip.wav>...` times transcription the way the app does it
+//! (warm model, 6 runs per clip, first dropped) so it can be compared with the Python app.
+//! Clips: 16-bit PCM WAV, mono, 16 kHz (what dev/ttm-bench/tts.ps1 writes).
+
+use std::time::Instant;
+
+fn read_wav(path: &str) -> Result<Vec<f32>, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return Err(format!("{path}: not a WAV file"));
+    }
+    let mut i = 12;
+    let (mut fmt_ok, mut data) = (false, None);
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+        let body = &b[i + 8..(i + 8 + len).min(b.len())];
+        if id == b"fmt " && body.len() >= 16 {
+            let ch = u16::from_le_bytes([body[2], body[3]]);
+            let rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            let bits = u16::from_le_bytes([body[14], body[15]]);
+            fmt_ok = ch == 1 && rate == 16_000 && bits == 16;
+        } else if id == b"data" {
+            data = Some(body);
+        }
+        i += 8 + len + (len & 1);
+    }
+    if !fmt_ok {
+        return Err(format!("{path}: needs 16-bit mono 16 kHz"));
+    }
+    let data = data.ok_or(format!("{path}: no audio"))?;
+    Ok(data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect())
+}
+
+pub fn run(args: &[String]) -> i32 {
+    let Some((model, clips)) = args.split_first() else {
+        println!("usage: TalkToMe.exe --bench <model.bin> <clip.wav>...");
+        return 2;
+    };
+    let cfg = crate::config::Config::default();
+    let t = Instant::now();
+    let mut stt = match crate::stt::Transcriber::load(&cfg, std::path::Path::new(model)) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{e}");
+            return 1;
+        }
+    };
+    let backend = if !crate::stt::GPU_BUILD {
+        "cpu"
+    } else if cfg!(feature = "cuda") {
+        "cuda"
+    } else {
+        "vulkan"
+    };
+    println!("{model} [{backend}] loaded + warmed in {:.2} s", t.elapsed().as_secs_f32());
+    for clip in clips {
+        let audio = match read_wav(clip) {
+            Ok(a) => a,
+            Err(e) => {
+                println!("{e}");
+                continue;
+            }
+        };
+        let mut times = Vec::new();
+        let mut text = String::new();
+        for _ in 0..6 {
+            let t = Instant::now();
+            text = stt.transcribe(&audio).unwrap_or_else(|e| e);
+            times.push(t.elapsed().as_secs_f64());
+        }
+        let mut rest = times[1..].to_vec();
+        rest.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "{:5.1} s clip  median {:.3} s  min {:.3} s  | {}",
+            audio.len() as f32 / 16_000.0,
+            rest[rest.len() / 2],
+            rest[0],
+            text.chars().take(70).collect::<String>()
+        );
+    }
+    0
+}

@@ -3,6 +3,8 @@
 
 use crate::config::Config;
 
+pub const GPU_BUILD: bool = cfg!(any(feature = "cuda", feature = "vulkan"));
+
 #[cfg(feature = "whisper")]
 pub struct Transcriber {
     state: whisper_rs::WhisperState,
@@ -18,8 +20,9 @@ impl Transcriber {
         static HOOKS: std::sync::Once = std::sync::Once::new();
         HOOKS.call_once(whisper_rs::install_logging_hooks); // keep whisper.cpp's chatter out of the console
         let mut params = WhisperContextParameters::default();
-        params.use_gpu(cfg.use_gpu && cfg!(feature = "cuda"));
-        params.flash_attn = cfg.use_gpu && cfg!(feature = "cuda");
+        let gpu = cfg.use_gpu && GPU_BUILD;
+        params.use_gpu(gpu);
+        params.flash_attn = gpu && cfg.flash_attn;
         let ctx = WhisperContext::new_with_params(model, params)
             .map_err(|e| format!("couldn't load model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| e.to_string())?;

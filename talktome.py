@@ -87,11 +87,17 @@ DEFAULT_CONFIG = {
     # Tap the hotkey to start listening and tap it again to stop, instead of holding it. Holding still works.
     "tap_to_toggle": False,
     "tap_max_seconds": 0.35,     # a press shorter than this counts as a tap
+    # Double-tap the hotkey (two quick taps) for hands-free: it keeps listening until you press any key, then
+    # pastes into the place you started talking in. Esc throws the take away. Works whether or not tap_to_toggle is on.
+    "double_tap_handsfree": True,
+    "double_tap_seconds": 0.5,   # how soon the second tap must come after the first (which must be under
+                                 # min_hold_seconds, so no real take ever waits for it)
     # A tapped take stops by itself after this long and is transcribed (a forgotten tap must not record a whole
     # meeting, and audio piles up in memory). The pill counts down the last 30 s.
     "tap_limit_minutes": 5,
-    # If you switch to another window while it's transcribing, the text goes to the scratchpad (and the clipboard)
-    # instead of landing in the new window. Turn off to always paste wherever you are when it finishes.
+    # The text goes into the window you started talking in, even if you've clicked into another one since: it
+    # switches back, pastes, and returns you to where you were. If that window has closed, the text goes to the
+    # scratchpad (and the clipboard). Turn off to always paste wherever you are when it finishes.
     "paste_only_same_window": True,
     "remove_fillers": True,
     # Tidy numbers: times as 9:30 (not 9.30), and a spoken "O" inside a number as 0 (4O5 -> 405).
@@ -450,6 +456,82 @@ def _key(vk: int, up: bool = False) -> None:
 def tap(vk: int) -> None:
     _key(vk)
     _key(vk, True)
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+for _fn, _args, _res in (("IsWindow", [wintypes.HWND], wintypes.BOOL),
+                         ("IsIconic", [wintypes.HWND], wintypes.BOOL),
+                         ("ShowWindow", [wintypes.HWND, ctypes.c_int], wintypes.BOOL),
+                         ("SetForegroundWindow", [wintypes.HWND], wintypes.BOOL),
+                         ("BringWindowToTop", [wintypes.HWND], wintypes.BOOL),
+                         ("SetFocus", [wintypes.HWND], wintypes.HWND),
+                         ("GetWindowThreadProcessId", [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)], wintypes.DWORD),
+                         ("AttachThreadInput", [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL], wintypes.BOOL),
+                         ("GetGUIThreadInfo", [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)], wintypes.BOOL)):
+    getattr(user32, _fn).argtypes, getattr(user32, _fn).restype = _args, _res
+
+
+def focus_of(hwnd) -> int | None:
+    """The control that has the keyboard focus inside a window (a text box, say). A few microseconds."""
+    if not hwnd:
+        return None
+    info = _GUITHREADINFO(cbSize=ctypes.sizeof(_GUITHREADINFO))
+    if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)):
+        return info.hwndFocus
+    return None
+
+
+def _until_foreground(hwnd, seconds: float = 0.3) -> bool:
+    end = time.perf_counter() + seconds
+    while user32.GetForegroundWindow() != hwnd:
+        if time.perf_counter() > end:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def activate_window(hwnd, focus=None) -> bool:
+    """Bring a window back to the front, with the text box you were typing in focused again.
+    Only used when you've moved to another window since you started talking."""
+    try:
+        if not hwnd or not user32.IsWindow(hwnd):
+            return False
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        tap(VK_MASK)  # Windows lets only the app that got the last key press switch windows: this makes it us
+        user32.SetForegroundWindow(hwnd)
+        if not _until_foreground(hwnd, 0.15):
+            # Second try: borrow the front window's input queue for a moment.
+            me = ctypes.windll.kernel32.GetCurrentThreadId()
+            front = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+            attached = bool(front and front != me and user32.AttachThreadInput(me, front, True))
+            try:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(me, front, False)
+            if not _until_foreground(hwnd, 0.3):
+                return False
+        if focus and focus != hwnd and user32.IsWindow(focus) and focus_of(hwnd) != focus:
+            # Classic Windows text boxes are their own little windows: put the cursor back in the one you used.
+            me = ctypes.windll.kernel32.GetCurrentThreadId()
+            target = user32.GetWindowThreadProcessId(hwnd, None)
+            if target and user32.AttachThreadInput(me, target, True):
+                try:
+                    user32.SetFocus(focus)
+                finally:
+                    user32.AttachThreadInput(me, target, False)
+        time.sleep(0.03)  # let the app settle before the paste lands
+        return True
+    except Exception as e:
+        log.warning("Couldn't switch back to the window: %s", e)
+        return False
 
 
 # --------------------------------------------------------------------------- Clipboard
@@ -1520,6 +1602,8 @@ def quiet_at_release(audio: np.ndarray) -> bool:
 # (extra key held with the hotkey, what it does). An empty key means the hotkey on its own.
 SHORTCUTS = [
     ("", "Hold, talk, release to paste"),
+    ("twice", "Hands-free: talk, then any key or click"),
+    ("Space", "Hands-free too"),
     ("Shift", "Switch Fast / Accurate"),
     ("Alt", "Talk into the scratchpad"),
     ("any other key", "Cancel (normal Windows shortcut)"),
@@ -2136,6 +2220,13 @@ class App:
         self.release_pending = 0.0        # time of a hotkey key-up we're still confirming
         self.tailing = False              # release confirmed; still recording the release tail
         self.latched = False              # tap to toggle: still listening after a quick tap, until the next tap
+        self.armed = False                # one quick tap so far: a second one within double_tap_seconds = hands-free
+        self.latched_at = 0.0
+        self.tap_release = 0.0
+        self.lone_mod: str | None = None   # hands-free: a modifier pressed on its own (its key-up stops it)
+        self.swallowed: str | None = None  # the key that stopped a hands-free take (kept from the app you're in)
+        self.start_window = None          # where you started talking: the text goes back there
+        self.start_focus = None
         self.finish_lock = threading.Lock()
         self.cancelled = False
         self.injecting = False
@@ -2170,6 +2261,7 @@ class App:
         self.update_offer: str | None = None   # newer version found; waiting for you to choose Install
         self.update_lock = threading.Lock()
         keyboard.hook(self._on_key)
+        keyboard.hook(self._handsfree_gate, suppress=True)  # a couple of attribute checks per key press
         self._tray()
         TRAINING.on_change = self._refresh_tray
         threading.Thread(target=self._watch_taskbar_theme, daemon=True).start()
@@ -2292,31 +2384,48 @@ class App:
             self.down_at[name] = time.perf_counter()
             if self.release_pending:
                 if self._part_of_hotkey(name) and not self.tailing:
-                    # The key came back while we were confirming the release: that key-up was a
-                    # glitch (some keyboard software sends them), so keep recording.
-                    with self.finish_lock:
-                        self.release_pending = 0.0
-                    log.info("Ignored a false key-up for %s; still listening.", name)
-                    return
+                    if not self._second_tap_early():
+                        # The key came back while we were confirming the release: that key-up was a
+                        # glitch (some keyboard software sends them), so keep recording.
+                        with self.finish_lock:
+                            self.release_pending = 0.0
+                        log.info("Ignored a false key-up for %s; still listening.", name)
+                        return
                 # Really let go and already typing (or starting the next take): end the tail now,
                 # so the new keystrokes aren't recorded and the next take starts cleanly.
                 self._finish_take()
             if self.paused:
                 return
             if self.latched and self.active:
+                if not self.armed:
+                    # Hands-free: a modifier key tapped on its own (Win, Ctrl, Shift, Alt) stops it on the
+                    # key-up. A modifier followed by another key is a shortcut and keeps listening.
+                    if any(m in name for m in ("shift", "ctrl", "alt", "windows")):
+                        if "windows" in name:
+                            tap(VK_MASK)  # don't let this Win press open the Start menu
+                        self.lone_mod = name
+                    else:
+                        self.lone_mod = None
                 if self._combo_held():
-                    self._end_latched(cancel=False)  # second tap: done talking
+                    self.lone_mod = None
+                    if self.armed:
+                        self._go_handsfree()  # second quick tap: hands-free
+                    elif time.perf_counter() - self.latched_at < float(CFG.get("double_tap_seconds", 0.4) or 0.4):
+                        if any("windows" in p for p in self.hotkey):
+                            tap(VK_MASK)  # a double tap while tap_to_toggle is on: stay on (no Start menu)
+                    else:
+                        self._end_latched(cancel=False)  # tapped again: done talking
                     return
                 if not self._part_of_hotkey(name):
-                    # Typing something else: keep what was said, but in the scratchpad, not in what you're typing.
-                    log.info("Another key during a tapped take: finishing it into the scratchpad.")
-                    self.to_scratch = True
-                    self._end_latched(cancel=False, mask=False)
+                    if self.armed:
+                        self._end_armed()  # typing right after a quick tap: finish that tap as usual
+                    # Hands-free: _handsfree_gate already stopped it on this key (modifiers just pass through).
                     return
             if not self.active and self._combo_held():
                 self._drop_stale_keys()  # a missed Alt/Shift key-up must not hijack this take
             if not self.active and self._combo_held():
                 self.active, self.cancelled, self.toggled, self.to_scratch = True, False, False, False
+                self.armed, self.swallowed, self.lone_mod = False, None, None
                 self.t_start = t0 = time.perf_counter()
                 self.recorder.start()  # copies the pre-roll out of the always-running ring buffer: microseconds
                 # Pill first, everything else after, so nothing sits between your keypress and the pill.
@@ -2326,6 +2435,8 @@ class App:
                     self.overlay.show("Listening", "#22c55e", "\u2605", t0=t0)  # green star: voice-trained model
                 else:
                     self.overlay.show("Listening", t0=t0)
+                self.start_window = user32.GetForegroundWindow()  # where the text goes; a few microseconds
+                self.start_focus = focus_of(self.start_window)
                 self.session += 1
                 self.committed = 0
                 self.partials[self.session] = []
@@ -2355,6 +2466,10 @@ class App:
                     self.overlay.hide_hints()
         else:
             self.down.discard(name)
+            if self.lone_mod == name and self.latched and self.active and not self.armed:
+                self.lone_mod = None
+                threading.Thread(target=self._stop_handsfree, args=(name,), daemon=True).start()
+                return
             if self.active and self._part_of_hotkey(name) and not self.release_pending and not self.latched:
                 # Don't stop yet: confirm the key is really up first (keeps recording meanwhile).
                 self.release_pending = time.perf_counter()
@@ -2445,27 +2560,146 @@ class App:
             time.sleep(0.01)
 
     def _should_latch(self, t0: float, session: int) -> bool:
-        """Tap to toggle: a quick tap keeps listening until the next tap. A longer hold works as usual."""
-        if not CFG.get("tap_to_toggle") or self.cancelled or self.toggled:
+        """A quick tap. With tap_to_toggle on it keeps listening (hands-free) right away. Otherwise it waits
+        double_tap_seconds for a second tap, which turns on hands-free; without one it finishes as usual.
+        A longer hold works as usual either way, with no added wait."""
+        toggle, double = CFG.get("tap_to_toggle"), CFG.get("double_tap_handsfree", True)
+        if not (toggle or double) or self.cancelled or self.toggled:
             return False
-        if t0 - self.t_start > float(CFG.get("tap_max_seconds", 0.35) or 0.35):
+        quick = float(CFG.get("tap_max_seconds", 0.35) or 0.35)
+        if not toggle:
+            # The first tap of a double tap must be shorter than min_hold_seconds: those are dropped anyway, so
+            # waiting for a second tap never holds back a take that would have pasted.
+            quick = min(quick, float(CFG.get("min_hold_seconds", 0.25) or 0.25))
+        if t0 - self.t_start > quick:
             return False
         with self.finish_lock:
             if self.release_pending != t0 or self.session != session or not self.active:
                 return False
             self.release_pending = 0.0
             self.latched = True
+            self.armed = not toggle
+            self.tap_release = t0
+            self.latched_at = time.perf_counter()
         self.overlay.hide_hints()
-        self.overlay.show("Listening \u2014 tap again to stop", *self._pill_style())
-        log.info("Tap: listening until the next tap.")
+        if self.armed:
+            threading.Thread(target=self._await_second_tap, args=(t0, session), daemon=True).start()
+            return True
+        self._show_handsfree()
+        log.info("Tap: hands-free until the next tap or any key.")
         threading.Thread(target=self._latch_limit, args=(session,), daemon=True).start()
         return True
+
+    def _await_second_tap(self, t_release: float, session: int) -> None:
+        """No second tap in time: it was just a quick tap, so finish it like a normal release."""
+        end = self.latched_at + float(CFG.get("double_tap_seconds", 0.4) or 0.4)
+        while time.perf_counter() < end and self.armed and self.session == session:
+            time.sleep(0.01)
+        self._end_armed(session, t_release)
+
+    def _end_armed(self, session: int | None = None, t_release: float | None = None) -> None:
+        with self.finish_lock:
+            if not (self.armed and self.active and (session is None or self.session == session)):
+                return
+            self.armed = self.latched = False
+            self.release_pending = t_release or self.tap_release
+        self._finish_take()
+
+    def _second_tap_early(self) -> bool:
+        """A fast double tap: the second tap came back while the first tap's key-up was still being
+        confirmed (within ~50 ms). Treat it as the second tap rather than a glitchy key-up."""
+        if not CFG.get("double_tap_handsfree", True) or CFG.get("tap_to_toggle") or self.cancelled or self.toggled:
+            return False
+        quick = min(float(CFG.get("tap_max_seconds", 0.35) or 0.35), float(CFG.get("min_hold_seconds", 0.25) or 0.25))
+        with self.finish_lock:
+            t0 = self.release_pending
+            if not t0 or t0 - self.t_start > quick or not self.active:
+                return False
+            self.release_pending = 0.0
+            self.latched = self.armed = True
+            self.tap_release = t0
+            self.latched_at = time.perf_counter()
+        threading.Thread(target=self._await_second_tap, args=(t0, self.session), daemon=True).start()
+        return True
+
+    def _start_handsfree_now(self) -> None:
+        """Ctrl+Win+Space (as in Wispr Flow): straight into hands-free."""
+        with self.finish_lock:
+            if not self.active or self.latched or self.cancelled:
+                return
+            self.release_pending = 0.0
+            self.latched, self.armed = True, False
+            self.latched_at = time.perf_counter()
+        self._handsfree_on()
+
+    def _go_handsfree(self) -> None:
+        with self.finish_lock:
+            if not (self.armed and self.active):
+                return
+            self.armed = False
+        self._handsfree_on()
+
+    def _handsfree_on(self) -> None:
+        self.lone_mod = None
+        self.overlay.hide_hints()
+        if any("windows" in p for p in self.hotkey):
+            tap(VK_MASK)  # the second tap's Win key-up must not open the Start menu
+        self._show_handsfree()
+        log.info("Hands-free until any key or click.")
+        threading.Thread(target=self._latch_limit, args=(self.session,), daemon=True).start()
+
+    def _show_handsfree(self) -> None:
+        if self.to_scratch:
+            self.overlay.show("Hands-free \u2192 scratchpad", "#22c55e", "\u270E")
+        else:
+            self.overlay.show("Hands-free \u2014 any key or click stops", *self._pill_style())
+
+    def _handsfree_gate(self, e) -> bool:
+        """Runs inside Windows' key hook, so it must stay tiny. During a hands-free take the first ordinary key
+        stops it, and that key press is kept from the app you're in (so stopping doesn't type a stray letter).
+        Esc throws the take away. Modifier keys and shortcuts (Alt+Tab, Ctrl+C) pass through and keep listening. Returns False to swallow the key."""
+        if e.event_type == "up":
+            if self.swallowed is not None and e.name and e.name.lower() == self.swallowed:
+                self.swallowed = None
+                return False
+            return True
+        if (self.active and not self.latched and e.name == "space" and self.swallowed is None
+                and CFG.get("double_tap_handsfree", True) and self._combo_held()):
+            self.swallowed = "space"  # Ctrl+Win+Space: hands-free (the Space isn't passed on)
+            threading.Thread(target=self._start_handsfree_now, daemon=True).start()
+            return False
+        if not (self.latched and self.active) or self.armed or self.swallowed is not None:
+            return True
+        if self.injecting or not e.name or e.scan_code == 0 or self.paused:
+            return True
+        name = e.name.lower()
+        if self._part_of_hotkey(name) or any(m in name for m in ("shift", "ctrl", "alt", "windows")):
+            return True
+        if any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0x12, 0x5B, 0x5C)):
+            return True  # a shortcut (Alt+Tab, Ctrl+C, Win+D): let it work and keep listening
+        self.swallowed = name
+        threading.Thread(target=self._stop_handsfree, args=(name,), daemon=True).start()
+        return False
+
+    def _stop_handsfree(self, key: str) -> None:
+        cancel = key in ("esc", "escape")
+        log.info("Hands-free take %s by a key press.", "cancelled" if cancel else "stopped")
+        self._end_latched(cancel=cancel, mask=False)
 
     def _latch_limit(self, session: int) -> None:
         """A tapped take stops by itself at tap_limit_minutes and is transcribed. The pill counts down the last 30 s."""
         limit = max(0.5, float(CFG.get("tap_limit_minutes", 5) or 5)) * 60
         shown = None
+        buttons = (0x01, 0x02, 0x04)  # left, right, middle mouse button
+        was = {b: bool(user32.GetAsyncKeyState(b) & 0x8000) for b in buttons}
         while self.latched and self.active and self.session == session:
+            for b in buttons:
+                now = bool(user32.GetAsyncKeyState(b) & 0x8000)
+                if now and not was[b] and not self.armed:
+                    log.info("Hands-free take stopped by a mouse click.")
+                    self._end_latched(cancel=False, mask=False)
+                    return
+                was[b] = now
             left = limit - (time.perf_counter() - self.t_start)
             if left <= 0:
                 log.info("Tapped take reached %.0f min: stopping and transcribing.", limit / 60)
@@ -2477,8 +2711,8 @@ class App:
             if left <= 30 and int(left) != shown:
                 shown = int(left)
                 symbol = "\u270E" if self.to_scratch else self._pill_style()[1]
-                self.overlay.show(f"Stops in {shown + 1} s \u2014 tap to finish", "#f5a524", symbol)
-            time.sleep(0.2)
+                self.overlay.show(f"Stops in {shown + 1} s", "#f5a524", symbol)
+            time.sleep(0.02)  # also watching for a mouse click: a few microseconds per check
 
     def _end_latched(self, cancel: bool, mask: bool = True) -> None:
         if mask and any("windows" in p for p in self.hotkey):
@@ -2526,7 +2760,7 @@ class App:
             self.overlay.show("Transcribing", "#3b82f6")
             if CFG["save_for_training"] or self.reader is not None:
                 self.full_audio[self.session] = audio
-            window = user32.GetForegroundWindow()  # where the text should go; a few microseconds
+            window = (self.start_window, self.start_focus)  # where you started talking
             with self.commit_lock:
                 self.jobs.put(("final", self.session, audio[self.committed:], len(audio), t_release,
                                self.to_scratch, window))
@@ -2700,14 +2934,23 @@ class App:
                  total_len / SAMPLE_RATE, used, early,
                  t1 - t_release, time.perf_counter() - t_release, said(text))
         self._wait_for_release()
-        if (window and CFG.get("paste_only_same_window", True) and self.reader is None
-                and user32.GetForegroundWindow() != window):
-            # You moved to another window while it was transcribing: don't drop the words into it.
-            set_clipboard_text(text.strip("\n "), html)
-            self.overlay.scratch_append(text)
-            log.info("Window changed before the paste: text went to the scratchpad instead.")
-            return
+        back = None
+        hwnd, focus = window if isinstance(window, tuple) else (window, None)
+        if hwnd and CFG.get("paste_only_same_window", True) and self.reader is None:
+            now = user32.GetForegroundWindow()
+            if now != hwnd:
+                # You moved to another window since you started talking: put the words where you started.
+                if not activate_window(hwnd, focus):
+                    set_clipboard_text(text.strip("\n "), html)
+                    self.overlay.scratch_append(text)
+                    log.info("The window you started in is gone: text went to the scratchpad instead.")
+                    return
+                back = now
+                log.info("Switched back to the window you started in to paste (%.2fs after release).",
+                         time.perf_counter() - t_release)
         self._output(text, html)
+        if back and user32.IsWindow(back):
+            activate_window(back)  # and back to what you were doing
 
     def _output(self, text: str, html: str | None = None) -> None:
         self.injecting = True
@@ -2782,6 +3025,8 @@ class App:
             pystray.MenuItem("Open training folder", lambda icon, item: self._open_training_folder()))
         menu = pystray.Menu(
             pystray.MenuItem(f"Hold {hk} to talk", None, enabled=False),
+            pystray.MenuItem(f"Double-tap {hk}: hands-free (any key pastes)", None, enabled=False,
+                             visible=lambda i: CFG.get("double_tap_handsfree", True)),
             pystray.MenuItem("Speed (Ctrl+Win+Shift)", pystray.Menu(*(speed_item(l, m) for l, m in SPEED_PRESETS))),
             pystray.MenuItem("Paused", toggle, checked=lambda i: self.paused),
             pystray.Menu.SEPARATOR,
@@ -2809,7 +3054,10 @@ class App:
                 pystray.MenuItem("Full accurate (Accurate for short phrases too)",
                                  lambda icon, item: self._toggle_setting("full_accurate"),
                                  checked=lambda i: CFG["full_accurate"]),
-                pystray.MenuItem(f"Tap {hk} to start, tap again to stop",
+                pystray.MenuItem(f"Double-tap {hk} for hands-free",
+                                 lambda icon, item: self._toggle_setting("double_tap_handsfree"),
+                                 checked=lambda i: CFG.get("double_tap_handsfree", True)),
+                pystray.MenuItem(f"Single tap {hk} for hands-free",
                                  lambda icon, item: self._toggle_setting("tap_to_toggle"),
                                  checked=lambda i: CFG["tap_to_toggle"]),
                 pystray.MenuItem("Catch clipped words", pystray.Menu(
@@ -2832,7 +3080,7 @@ class App:
                 pystray.MenuItem("Train on my voice", train_menu, visible=lambda i: not training_started(i)),
                 pystray.MenuItem("Install updates automatically", lambda icon, item: self._toggle_setting("auto_update"),
                                  checked=lambda i: CFG["auto_update"], visible=update_mode() == 2),
-                pystray.MenuItem("Paste only into the window I was in",
+                pystray.MenuItem("Paste back where I started talking",
                                  lambda icon, item: self._toggle_setting("paste_only_same_window"),
                                  checked=lambda i: CFG.get("paste_only_same_window", True)),
                 pystray.Menu.SEPARATOR,
@@ -2949,7 +3197,7 @@ class App:
         for extra, action in SHORTCUTS:
             if extra == "Shift":
                 action += f"  (now {mode})"
-            keys.append((hk if not extra else f"+ {extra}", action))
+            keys.append((hk if not extra else f"{hk} twice" if extra == "twice" else f"+ {extra}", action))
         return (("Keys", tuple(keys)),)  # voice commands live in the tray menu
 
     def _is_fast(self) -> bool:

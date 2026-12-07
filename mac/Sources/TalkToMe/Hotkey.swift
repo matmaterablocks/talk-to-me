@@ -20,6 +20,13 @@ final class Hotkey {
     var onRelease: @MainActor () -> Void = {}
     /// A normal key pressed while the talk keys are held (so it was a shortcut, not dictation).
     var onOtherKey: @MainActor () -> Void = {}
+    /// A normal key pressed while the talk keys are up (stops a hands-free take). Passes the modifier flags.
+    var onLooseKey: @MainActor (Int, NSEvent.ModifierFlags) -> Void = { _, _ in }
+    /// A modifier key tapped on its own (pressed and let go with nothing else) while the talk keys are up.
+    var onModifierTap: @MainActor () -> Void = {}
+    /// Space pressed while the talk keys are held (talk keys + Space = hands-free, as in Wispr Flow).
+    var onSpace: @MainActor () -> Void = {}
+    private var loneModifier = false
     var onShift: @MainActor () -> Void = {}
     var onCommand: @MainActor () -> Void = {}
 
@@ -64,7 +71,8 @@ final class Hotkey {
             if combo.keyCodes.contains(code) {
                 state.key(code, isDown: true)   // an F-key that is part of the talk keys
             } else {
-                if held { onOtherKey() }
+                loneModifier = false
+                if held { code == 49 ? onSpace() : onOtherKey() } else { onLooseKey(code, e.modifierFlags) }  // 49 = Space
                 return
             }
         case .keyUp:
@@ -72,7 +80,18 @@ final class Hotkey {
             state.key(code, isDown: false)
         case .flagsChanged:
             let before = extras()
+            let downBefore = state.down.count
             state.modifiersChanged(raw: e.modifierFlags.rawValue, fn: e.modifierFlags.contains(.function))
+            if !held && !combo.isHeld(state.down) {
+                if state.down.count > downBefore {
+                    loneModifier = downBefore == 0   // the first modifier going down
+                } else if state.down.count < downBefore {
+                    if loneModifier && state.down.isEmpty { onModifierTap() }
+                    loneModifier = false
+                }
+            } else {
+                loneModifier = false
+            }
             if held {
                 let added = extras().subtracting(before)
                 if added.contains(.shift) { onShift() }

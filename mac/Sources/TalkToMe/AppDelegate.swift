@@ -16,13 +16,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let scratch = Scratchpad()
     let setup = Onboarding()
     let keyRecorder = KeyRecorder()
+    let catcher = KeyCatcher()
     lazy var updater = Updater(repo: settings.string("update_repo"))
     var statusItem: NSStatusItem!
 
     // The take in progress.
     private var session = 0
     private var recording = false
-    private var latched = false          // tap-to-toggle: listening after the keys were let go
+    private var latched = false          // hands-free: listening after the keys were let go
+    private var armed = false            // one quick tap so far: a second one soon after turns on hands-free
+    private var latchedAt = Date()
+    private var armTask: Task<Void, Never>?
+    private var clickWatch: Any?
     private var toScratch = false
     private var pressedAt = Date()
     private var frontApp: pid_t?
@@ -52,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onPress = { [weak self] f in self?.pressed(f) }
         hotkey.onRelease = { [weak self] in self?.released() }
         hotkey.onOtherKey = { [weak self] in self?.otherKey() }
+        hotkey.onLooseKey = { [weak self] code, flags in self?.looseKey(code, flags) }
+        hotkey.onModifierTap = { [weak self] in self?.stopHandsFree(cancel: false) }
+        hotkey.onSpace = { [weak self] in self?.spaceWhileHeld() }
+        catcher.onKey = { [weak self] code in self?.stopHandsFree(cancel: code == 53) }  // 53 = Esc
         hotkey.onShift = { [weak self] in self?.shiftWhileHeld() }
         hotkey.onCommand = { [weak self] in self?.commandWhileHeld() }
         hotkey.start()
@@ -172,10 +181,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func pressed(_ extras: Set<KeyCombo.Family>) {
         if latched {
-            // Tap to toggle: the second tap ends the take.
-            latched = false
-            latchLimit?.cancel()
-            finish(session)
+            if armed {
+                goHandsFree()  // second quick tap
+            } else if Date().timeIntervalSince(latchedAt) < settings.double("double_tap_seconds") {
+                // A double tap with tap-to-toggle on: stay on.
+            } else {
+                stopHandsFree(cancel: false)  // tapped again: done talking
+            }
             return
         }
         if extras.contains(.shift) { shiftWhileHeld(); return }
@@ -203,20 +215,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func released() {
         guard recording, !latched else { return }
         let held = Date().timeIntervalSince(pressedAt)
-        if held < settings.double("min_hold_seconds") || (settings.bool("tap_to_toggle") && held < settings.double("tap_max_seconds")) {
-            if settings.bool("tap_to_toggle") && held < settings.double("tap_max_seconds") {
+        let tapMax = settings.double("tap_max_seconds"), minHold = settings.double("min_hold_seconds")
+        if settings.bool("tap_to_toggle") && held < tapMax {
+            latched = true
+            latchedAt = Date()
+            goHandsFree()
+            return
+        }
+        if held < minHold {
+            if settings.bool("double_tap_handsfree") && held < min(tapMax, minHold) {
+                // Too short to be speech anyway: wait a moment for a second tap (hands-free) before dropping it.
                 latched = true
-                let (c, s) = listeningStyle()
-                pill.show("Listening \u{2014} tap again to stop", c, s)
+                armed = true
+                latchedAt = Date()
                 let s0 = session
-                let limit = settings.double("tap_limit_seconds")
-                latchLimit?.cancel()
-                latchLimit = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
-                    guard let self, !Task.isCancelled, self.latched, self.session == s0 else { return }
-                    self.latched = false
-                    Log.info("Tapped-on take reached the time limit")
-                    self.finish(s0)
+                let wait = settings.double("double_tap_seconds")
+                armTask?.cancel()
+                armTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard let self, !Task.isCancelled, self.armed, self.session == s0 else { return }
+                    self.cancel()
                 }
                 return
             }
@@ -224,6 +242,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         finish(session)
+    }
+
+    /// Hands-free: keeps listening with no keys held until any key (pastes), Esc (cancels), the talk keys
+    /// again, or the time limit.
+    private func goHandsFree() {
+        armed = false
+        armTask?.cancel()
+        latched = true
+        let (c, s) = listeningStyle()
+        pill.show(toScratch ? "Hands-free \u{2192} scratchpad" : "Hands-free \u{2014} any key or click stops", c, s)
+        catcher.passCodes = hotkey.combo.keyCodes
+        if !catcher.start() { Log.info("Hands-free: couldn't catch the stop key; it will also reach the app") }
+        Log.info("Hands-free on")
+        if clickWatch == nil {
+            clickWatch = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stopHandsFree(cancel: false) }
+            }
+        }
+        let s0 = session
+        let limit = settings.double("tap_limit_seconds")
+        latchLimit?.cancel()
+        latchLimit = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.latched, self.session == s0 else { return }
+            Log.info("Hands-free take reached the time limit")
+            self.stopHandsFree(cancel: false)
+        }
+    }
+
+    private func stopWatchingClicks() {
+        if let w = clickWatch { NSEvent.removeMonitor(w) }
+        clickWatch = nil
+    }
+
+    /// Talk keys + Space: straight into hands-free.
+    private func spaceWhileHeld() {
+        guard recording, !latched, settings.bool("double_tap_handsfree") else { return }
+        latched = true
+        latchedAt = Date()
+        goHandsFree()
+    }
+
+    private func stopHandsFree(cancel dropIt: Bool) {
+        guard recording, latched, !armed else { return }
+        latched = false
+        latchLimit?.cancel()
+        catcher.stop()
+        stopWatchingClicks()
+        Log.info(dropIt ? "Hands-free take cancelled" : "Hands-free take stopped")
+        if dropIt { cancel() } else { finish(session) }
+    }
+
+    /// A key while no talk keys are held. Only matters during hands-free when the catcher couldn't run.
+    private func looseKey(_ code: Int, _ flags: NSEvent.ModifierFlags) {
+        guard recording, latched, !armed, !catcher.active else { return }
+        if !flags.intersection([.command, .control, .option]).isEmpty { return }  // a shortcut: keep listening
+        stopHandsFree(cancel: code == 53)
     }
 
     /// A normal key while the talk keys are held: it was a shortcut (like Control-Option-arrow).
@@ -253,6 +328,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancel() {
         recording = false
         latched = false
+        armed = false
+        armTask?.cancel()
+        latchLimit?.cancel()
+        catcher.stop()
+        stopWatchingClicks()
         _ = recorder.end()
         pill.hide()
     }
@@ -325,36 +405,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 await MainActor.run { self.pill.hide() }
                 return
             }
+            await MainActor.run { self.lastText = out.text }
+            let how = await self.deliver(out.text, html: out.html, scratchTake: scratchTake,
+                                         target: guardPaste ? target : nil, trailingSpace: trailingSpace)
             await MainActor.run {
-                self.lastText = out.text
-                let switched = guardPaste && target != nil
-                    && NSWorkspace.shared.frontmostApplication?.processIdentifier != target
-                var how = "pasted"
-                if scratchTake {
-                    self.scratch.append(out.text)
-                    self.pill.flash("Added to the scratchpad", Brand.green, "\u{270E}", seconds: 1.2)
-                    how = "scratchpad"
-                } else if switched {
-                    self.scratch.append(out.text)
-                    self.pill.flash("You switched apps, so it's in the scratchpad", Brand.green, "\u{270E}", seconds: 2.5)
-                    how = "scratchpad (switched apps)"
-                } else {
-                    var text = out.text
-                    if trailingSpace && !text.hasSuffix("\n") && !text.hasSuffix(" ") { text += " " }
-                    if Paster.paste(text, html: out.html) {
-                        self.pill.hide()
-                    } else {
-                        self.pill.flash("Copied. Press \u{2318}V to paste (turn on Accessibility to paste for you)",
-                                        Brand.amber, "!", seconds: 4)
-                        how = "clipboard (no Accessibility)"
-                    }
-                }
                 // Timings only; what you said is never written down.
                 Log.info(String(format: "%.1f s audio (%@%@) -> text %.2f s after release (whisper %.2f s), %d chars, %@",
                                 seconds, model, skipped ? ", tail skipped" : "", tText.timeIntervalSince(tRelease),
                                 tText.timeIntervalSince(t0), out.text.count, how))
             }
         }
+    }
+
+    /// Puts the words where you started talking. If you've switched apps since, it switches back, pastes and
+    /// returns you; if that app has quit (or won't come forward), the words go to the scratchpad.
+    private func deliver(_ text: String, html: String?, scratchTake: Bool, target: pid_t?,
+                         trailingSpace: Bool) async -> String {
+        if scratchTake {
+            scratch.append(text)
+            pill.flash("Added to the scratchpad", Brand.green, "\u{270E}", seconds: 1.2)
+            return "scratchpad"
+        }
+        var back: NSRunningApplication?
+        if let target, let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != target {
+            guard await bringForward(target) else {
+                scratch.append(text)
+                pill.flash("That app has closed, so it's in the scratchpad", Brand.green, "\u{270E}", seconds: 2.5)
+                return "scratchpad (app gone)"
+            }
+            back = front
+        }
+        var t = text
+        if trailingSpace && !t.hasSuffix("\n") && !t.hasSuffix(" ") { t += " " }
+        var how = back == nil ? "pasted" : "pasted back in the app you started in"
+        if Paster.paste(t, html: html) {
+            pill.hide()
+        } else {
+            pill.flash("Copied. Press \u{2318}V to paste (turn on Accessibility to paste for you)",
+                       Brand.amber, "!", seconds: 4)
+            how = "clipboard (no Accessibility)"
+        }
+        if let back, !back.isTerminated {
+            try? await Task.sleep(nanoseconds: 400_000_000)  // let the app take the paste first
+            _ = await bringForward(back.processIdentifier)
+        }
+        return how
+    }
+
+    /// Brings an app to the front (its last focused text field comes back with it). False if it's gone.
+    private func bringForward(_ pid: pid_t) async -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return false }
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        app.activate()
+        for _ in 0..<50 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                try? await Task.sleep(nanoseconds: 50_000_000)  // let it settle before the paste lands
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        Log.info("Couldn't bring the app you started in back to the front")
+        return false
     }
 
     // ---------------------------------------------------------------- Speed
@@ -439,7 +551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let more = NSMenu()
         more.addItem(toggle("Full accurate (never use Fast for short phrases)", "full_accurate"))
-        more.addItem(toggle("Tap to toggle (tap to start, tap to stop)", "tap_to_toggle"))
+        more.addItem(toggle("Double-tap talk keys for hands-free", "double_tap_handsfree"))
+        more.addItem(toggle("Single tap for hands-free", "tap_to_toggle"))
         more.addItem(toggle("Catch first words (keeps the mic on)", "keep_mic_ready") { [weak self] on in
             self?.recorder.keepReady = on
         })
@@ -447,7 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.settings["release_tail_ms"] = self.settings.double("release_tail_ms") > 0 ? 0 : 200
         })
-        more.addItem(toggle("Paste only into the app I started in", "paste_guard"))
+        more.addItem(toggle("Paste back where I started talking", "paste_guard"))
         more.addItem(.separator())
         more.addItem(toggle("Voice formatting (lists, bold)", "voice_formatting"))
         more.addItem(toggle("Voice punctuation (\"comma\", \"open paren\")", "voice_punctuation"))

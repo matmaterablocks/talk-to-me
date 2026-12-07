@@ -1,0 +1,34 @@
+# Builds the Rust rewrite (rust/) on Windows: tests + a CPU-only release exe as a downloadable artifact.
+# Separate from the Python app's builds and releases; it never publishes anything.
+name: Build Rust app
+on:
+  push:
+    branches-ignore: [main]
+    paths: [rust/**, .github/workflows/build-rust.yml]
+  pull_request:
+    paths: [rust/**, .github/workflows/build-rust.yml]
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Size
+        shell: pwsh
+        run: "'{0:N1} MB' -f ((Get-Item target/release/TalkToMe.exe).Length / 1MB)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TalkToMe-rust-cpu
+          path: rust/target/release/TalkToMe.exe

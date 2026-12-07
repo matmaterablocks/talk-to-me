@@ -1,0 +1,67 @@
+# Talk To Me in Rust: port plan
+
+**Why:** one small exe (a few MB plus the model) that starts in about a second, instead of the ~1 GB
+Python bundle. A single native binary is also much easier to code-sign and to get past IT review.
+
+**Rule while porting:** the Python app stays the shipping version, with its releases and self-updater
+untouched, until the Rust app reaches parity. Speed comes first: anything that could slow listening or
+transcription gets measured against the Python app and flagged before it ships. The Mac app stays native
+Swift + WhisperKit (`mac/`).
+
+## Engine
+
+| Python today | Rust |
+|---|---|
+| faster-whisper (CTranslate2), int8_float16 on CUDA | whisper.cpp via `whisper-rs`, `cuda` feature for NVIDIA, CPU otherwise |
+| Fast = small.en, Accurate = large-v3-turbo | ggml `small.en` and `large-v3-turbo` (q5_0 / q8_0 quantized) |
+| sounddevice, stream kept open | `cpal` (WASAPI), stream kept open, 1 s ring buffer for pre-roll |
+| `keyboard` hook | `windows-sys` `WH_KEYBOARD_LL` hook (modifiers only) |
+| clipboard + Ctrl+V via ctypes | same Win32 calls via `windows-sys` |
+| tkinter pill, hint panel, scratchpad, Fix dialog, read-aloud | TBD: `winit` + `tiny-skia` for the pill; small native dialogs (or `egui`) for the rest |
+| pystray tray | `tray-icon` + `muda` menus |
+| updater.py + Inno Setup | GitHub releases + signed single-exe updater (checksum check kept) |
+
+**First benchmark to run** (before going further): same clips, same T1200 laptop, whisper.cpp
+small.en / large-v3-turbo vs the Python numbers (turbo ~1.5 s, small ~0.5 s per take on GPU; CPU
+small.en 1.3-1.85 s). whisper.cpp should match or beat these; if turbo on the T1200 is slower,
+try q8_0 vs q5_0 and flash attention before moving on.
+
+## In this first PR (core loop)
+
+- Ctrl+Win push-to-talk (Start menu suppressed on release)
+- Mic always open, 400 ms pre-roll, 200 ms release tail
+- whisper.cpp transcription, greedy, no previous-text conditioning, model warmed up at start
+- Paste into the window where talking started (refocus if needed), clipboard restored after
+- Settings in `%APPDATA%\TalkToMe-rs\config.json` (separate from the Python app's)
+- CI: Windows build + tests, CPU-only exe as a workflow artifact
+
+## Still to port, in order
+
+1. **Fast / Accurate**: both models loaded, Ctrl+Win+Shift toggle, adaptive Accurate (short takes via Fast), Full accurate setting
+2. **Pill overlay** (Listening / ⚡ / working), tray icon + menu, coral icon
+3. **Hands-free**: double-tap latch, Ctrl+Win+Space, any key / click stops, Esc cancels, 5-min limit
+4. **Paste guard** + scratchpad when the start window is gone; stuck-key checks
+5. **Text pipeline**: local cleanup, numbers, spoken punctuation, voice formatting (lists, bold), HTML + Markdown clipboard
+6. **Personal lists**: words.txt (initial prompt), fixes.txt, Fix a word dialog
+7. **Long takes**: streaming commits past 20 s, live preview (off by default)
+8. **Privacy defaults**: no stored text by default, capped log
+9. **Updates + installer**: ask-before-update for new installs, checksums, signed exe, config migration from the Python app
+10. **Optional Claude cleanup** (off by default)
+
+## Stays in Python for now
+
+- **Voice training / fine-tune** (`dev/ttm-train`, train.py, evaluate.py) and the read-aloud recorder.
+  The Rust app will save training clips in the same format, and a fine-tuned model is converted to
+  ggml with whisper.cpp's `convert-h5-to-ggml.py` so the Rust app can load "My voice" Fast.
+- Model download helper (until the Rust installer fetches models itself).
+
+## Building
+
+```
+cd rust
+cargo build --release                 # CPU
+cargo build --release --features cuda # NVIDIA (needs CUDA toolkit + cmake + LLVM)
+```
+Put a ggml model at `%APPDATA%\TalkToMe-rs\models\ggml-small.en.bin`
+(from https://huggingface.co/ggerganov/whisper.cpp) or set `model` in config.json.
+Debug builds keep a console window showing load time and per-take timings.

@@ -34,6 +34,7 @@ impl Transcriber {
             state,
             threads,
             trim: cfg.trim_encoder,
+            fallback: false,
             language: cfg.language.clone(),
             prompt: cfg.initial_prompt.clone(),
         };

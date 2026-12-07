@@ -62,6 +62,7 @@ jobs:
           echo "CMAKE_GENERATOR=Ninja" >> $GITHUB_ENV
           echo "CMAKE_C_COMPILER=clang-cl" >> $GITHUB_ENV
           echo "CMAKE_CXX_COMPILER=clang-cl" >> $GITHUB_ENV
+          echo "CXXFLAGS=/EHsc" >> $GITHUB_ENV  # cmake-rs replaces CMake's default C++ flags, which carry /EHsc
       - name: Features
         shell: bash
         run: echo "FEATURES=${{ matrix.backend != 'cpu' && format('--features {0}', matrix.backend) || '' }}" >> $GITHUB_ENV

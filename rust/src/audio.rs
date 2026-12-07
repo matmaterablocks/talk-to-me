@@ -97,6 +97,17 @@ impl Recorder {
         s.recording = true;
     }
 
+    /// True when the end of the take so far is as quiet as this take's pauses: you'd finished talking
+    /// before letting go, so the release tail can be skipped (port of the Python app's quiet_at_release).
+    pub fn quiet_now(&self) -> bool {
+        let tail: Vec<f32> = {
+            let s = self.shared.lock().unwrap();
+            let keep = (self.rate as usize * 20).min(s.take.len());
+            s.take[s.take.len() - keep..].to_vec()
+        };
+        quiet_at_end(&tail, self.rate)
+    }
+
     /// Ends the take and returns it as 16 kHz mono, ready for whisper.cpp.
     pub fn stop(&self) -> Vec<f32> {
         let take = {
@@ -106,6 +117,28 @@ impl Recorder {
         };
         resample(&take, self.rate, WHISPER_RATE)
     }
+}
+
+fn quiet_at_end(audio: &[f32], rate: u32) -> bool {
+    let block = (rate as usize * 30 / 1000).max(1);
+    let n = audio.len() / block;
+    if n < 12 {
+        return false; // too short to tell: keep the tail
+    }
+    let start = audio.len() - n * block;
+    let rms: Vec<f32> = audio[start..]
+        .chunks_exact(block)
+        .map(|b| (b.iter().map(|x| x * x).sum::<f32>() / block as f32).sqrt())
+        .collect();
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let pct = |p: f32| sorted[((sorted.len() - 1) as f32 * p).round() as usize];
+    let (floor, loud) = (pct(0.10), pct(0.90));
+    if loud < 4.0 * floor {
+        return false; // no clear speech vs silence (noisy room, whisper): keep the tail
+    }
+    let threshold = (3.0 * floor).max(floor + 0.12 * (loud - floor));
+    rms[rms.len() - 3..].iter().all(|&r| r < threshold)
 }
 
 /// Linear resampler. Good enough for speech into Whisper; swap for a windowed-sinc one if accuracy suffers.
@@ -129,6 +162,16 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quiet_end_detected() {
+        let rate = 16_000;
+        let mut a: Vec<f32> = (0..rate).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect(); // speech-ish
+        a.extend(vec![0.001f32; rate as usize / 2]); // then silence
+        assert!(super::quiet_at_end(&a, rate));
+        let b: Vec<f32> = (0..rate * 2).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect();
+        assert!(!super::quiet_at_end(&b, rate)); // still talking at release
+    }
+
     #[test]
     fn resample_48k_to_16k_keeps_duration() {
         let one_second = vec![0.0f32; 48_000];

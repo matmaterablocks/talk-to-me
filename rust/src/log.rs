@@ -1,0 +1,19 @@
+//! talktome-rs.log next to config.json: one line per take with timings only, never your words.
+//! Capped at ~1 MB (starts over).
+
+use std::io::Write;
+
+pub fn take(audio_s: f32, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32) {
+    let path = crate::config::app_dir().join("talktome-rs.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(
+            f,
+            "{secs} take {audio_s:.1}s {model:8} tail {} transcribe {stt_s:.2}s release->pasted {total_s:.2}s",
+            if skipped_tail { "skipped" } else { "kept   " }
+        );
+    }
+}

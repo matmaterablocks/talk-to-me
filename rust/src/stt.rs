@@ -7,6 +7,7 @@ pub const GPU_BUILD: bool = cfg!(any(feature = "cuda", feature = "vulkan"));
 
 #[cfg(feature = "whisper")]
 pub struct Transcriber {
+    ctx: whisper_rs::WhisperContext,
     state: whisper_rs::WhisperState,
     threads: i32,
     pub trim: bool,
@@ -31,6 +32,7 @@ impl Transcriber {
         let state = ctx.create_state().map_err(|e| e.to_string())?;
         let threads = if cfg.threads > 0 { cfg.threads as i32 } else { physical_cores() };
         let mut t = Self {
+            ctx,
             state,
             threads,
             trim: cfg.trim_encoder,
@@ -40,6 +42,18 @@ impl Transcriber {
         };
         let _ = t.transcribe(&vec![0.0; crate::audio::WHISPER_RATE as usize]); // warm-up
         Ok(t)
+    }
+
+    /// A second working state on this model that only runs the encoder, to keep a laptop GPU at full
+    /// clock while you talk (they idle at ~300 MHz and take a moment to ramp up). Same trick as the
+    /// Python app's keep_gpu_awake. None on CPU builds.
+    pub fn warmer(&self) -> Option<Warmer> {
+        if !GPU_BUILD {
+            return None;
+        }
+        let mut state = self.ctx.create_state().ok()?;
+        state.pcm_to_mel(&vec![0.0; crate::audio::WHISPER_RATE as usize], 1).ok()?;
+        Some(Warmer { state })
     }
 
     pub fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
@@ -88,6 +102,25 @@ impl Transcriber {
     }
 }
 
+#[cfg(feature = "whisper")]
+pub struct Warmer {
+    state: whisper_rs::WhisperState,
+}
+
+#[cfg(feature = "whisper")]
+impl Warmer {
+    pub fn pulse(&mut self) {
+        let _ = self.state.encode(0, 1);
+    }
+}
+
+#[cfg(not(feature = "whisper"))]
+pub struct Warmer;
+#[cfg(not(feature = "whisper"))]
+impl Warmer {
+    pub fn pulse(&mut self) {}
+}
+
 #[cfg(not(feature = "whisper"))]
 pub struct Transcriber {
     pub trim: bool,
@@ -100,6 +133,9 @@ impl Transcriber {
     }
     pub fn transcribe(&mut self, _: &[f32]) -> Result<String, String> {
         unreachable!()
+    }
+    pub fn warmer(&self) -> Option<Warmer> {
+        None
     }
 }
 

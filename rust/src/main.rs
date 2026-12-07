@@ -7,6 +7,7 @@
 mod audio;
 mod bench;
 mod config;
+mod log;
 mod stt;
 
 #[cfg(windows)]
@@ -64,6 +65,25 @@ fn main() {
         };
         ui::hide();
 
+        // Keeps the GPU clocked up while you hold the keys (see stt::Transcriber::warmer).
+        let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let warmer_thread = fast.warmer().filter(|_| cfg.use_gpu).map(|mut w| {
+            let holding = holding.clone();
+            std::thread::spawn(move || loop {
+                std::thread::park();
+                while holding.load(std::sync::atomic::Ordering::Relaxed) {
+                    w.pulse();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            })
+        });
+        let set_holding = |on: bool| {
+            holding.store(on, std::sync::atomic::Ordering::Relaxed);
+            if let (true, Some(t)) = (on, &warmer_thread) {
+                t.thread().unpark();
+            }
+        };
+
         let has_accurate = accurate.is_some();
         let fast_now = move |cfg: &config::Config| cfg.mode == "fast" || !has_accurate;
         // Tray checkmarks + hover text follow the current mode.
@@ -88,6 +108,7 @@ fn main() {
                     target = hwnd;
                     cancelled = false;
                     mic.start();
+                    set_holding(true);
                     ui::show(if fast_now(&cfg) { "\u{26A1}  Listening" } else { "\u{25CF}  Listening" }, ui::CORAL);
                 }
                 hotkey::Event::Toggle => {
@@ -102,11 +123,21 @@ fn main() {
                     publish(&cfg);
                 }
                 hotkey::Event::Stop => {
+                    let released = Instant::now();
+                    set_holding(false);
                     if cancelled {
                         mic.stop();
                         continue;
                     }
-                    std::thread::sleep(Duration::from_millis(cfg.release_tail_ms as u64));
+                    // Release tail: keep recording a moment in case the last word was still going, unless
+                    // the mic shows you'd already stopped (decided 80 ms after key-up, like the Python app).
+                    let tail = cfg.release_tail_ms as u64;
+                    let probe = tail.min(80);
+                    std::thread::sleep(Duration::from_millis(probe));
+                    let skipped_tail = mic.quiet_now();
+                    if !skipped_tail {
+                        std::thread::sleep(Duration::from_millis(tail - probe));
+                    }
                     let audio = mic.stop();
                     if audio.len() < audio::WHISPER_RATE as usize / 4 {
                         ui::hide(); // accidental tap
@@ -129,7 +160,15 @@ fn main() {
                                 t.elapsed().as_secs_f32(),
                                 if use_accurate { "accurate" } else { "fast" }
                             );
+                            let stt_s = t.elapsed().as_secs_f32();
                             paste::paste_into(target as _, &text);
+                            log::take(
+                                audio.len() as f32 / audio::WHISPER_RATE as f32,
+                                if use_accurate { "accurate" } else { "fast" },
+                                skipped_tail,
+                                stt_s,
+                                released.elapsed().as_secs_f32(),
+                            );
                         }
                         Ok(_) => {}
                         Err(e) => eprintln!("transcribe failed: {e}"),

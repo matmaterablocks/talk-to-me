@@ -10,6 +10,7 @@ pub struct Transcriber {
     state: whisper_rs::WhisperState,
     threads: i32,
     pub trim: bool,
+    pub fallback: bool,
     language: String,
     prompt: String,
 }
@@ -24,6 +25,7 @@ impl Transcriber {
         let gpu = cfg.use_gpu && GPU_BUILD;
         params.use_gpu(gpu);
         params.flash_attn = gpu && cfg.flash_attn;
+        params.gpu_device(cfg.gpu_device);
         let ctx = WhisperContext::new_with_params(model, params)
             .map_err(|e| format!("couldn't load model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| e.to_string())?;
@@ -48,6 +50,10 @@ impl Transcriber {
         p.set_no_timestamps(true);
         p.set_single_segment(audio.len() < 30 * crate::audio::WHISPER_RATE as usize);
         p.set_suppress_blank(true);
+        // No temperature fallback: when a pass looks shaky, whisper.cpp would otherwise decode
+        // up to 5 more times (seconds on a slow GPU). One greedy pass, like a quick dictation wants.
+        p.set_temperature(0.0);
+        p.set_temperature_inc(if self.fallback { 0.2 } else { 0.0 });
         p.set_print_progress(false);
         p.set_print_realtime(false);
         p.set_print_special(false);
@@ -65,9 +71,10 @@ impl Transcriber {
             audio
         };
         if self.trim {
-            // 50 encoder frames per second of audio, plus margin; 1500 = the full 30 s window.
+            // Same window as the Python app's chunk_length: the take + 2 s, at least 10 s, at most 30 s
+            // (50 encoder frames per second; 1500 = the full window). Shorter windows made Whisper repeat itself.
             let secs = audio.len() as f32 / crate::audio::WHISPER_RATE as f32;
-            p.set_audio_ctx(((secs * 50.0) as i32 + 64).min(1500));
+            p.set_audio_ctx(((secs + 2.0).clamp(10.0, 30.0) * 50.0).ceil() as i32);
         }
         self.state.full(p, audio).map_err(|e| e.to_string())?;
         let mut text = String::new();

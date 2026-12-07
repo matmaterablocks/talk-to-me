@@ -51,6 +51,10 @@ jobs:
           cuda: '12.9.1'
           method: network
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+      - name: Use clang-cl for whisper.cpp (MSVC's own compiler makes much slower CPU code)
+        if: matrix.backend != 'cuda'
+        shell: bash
+        run: echo "CMAKE_GENERATOR_TOOLSET=ClangCL" >> $GITHUB_ENV
       - name: Features
         shell: bash
         run: echo "FEATURES=${{ matrix.backend != 'cpu' && format('--features {0}', matrix.backend) || '' }}" >> $GITHUB_ENV

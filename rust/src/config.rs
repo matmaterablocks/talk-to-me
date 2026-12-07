@@ -30,6 +30,8 @@ pub struct Config {
     /// Size the encoder to the take instead of a fixed 30 s window (much faster on short takes;
     /// the Python app does the same with chunk_length). Turn off if short takes come out wrong.
     pub trim_encoder: bool,
+    /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
+    pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
     pub flash_attn: bool,
     /// Words that help Whisper spell names (same idea as words.txt in the Python app).
@@ -50,6 +52,7 @@ impl Default for Config {
             threads: 0,
             use_gpu: true,
             flash_attn: true,
+            gpu_device: 0,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

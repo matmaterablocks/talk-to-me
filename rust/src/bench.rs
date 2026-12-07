@@ -37,7 +37,14 @@ pub fn run(args: &[String]) -> i32 {
         println!("usage: TalkToMe.exe --bench <model.bin> <clip.wav>...");
         return 2;
     };
-    let cfg = crate::config::Config::default();
+    let mut cfg = crate::config::Config::default();
+    if let Ok(d) = std::env::var("TTM_GPU_DEVICE") {
+        cfg.gpu_device = d.parse().unwrap_or(0);
+    }
+    #[cfg(feature = "vulkan")]
+    for d in whisper_rs::vulkan::list_devices() {
+        println!("vulkan device {}: {} ({} MB)", d.id, d.name, d.vram.total / 1_048_576);
+    }
     let t = Instant::now();
     let mut stt = match crate::stt::Transcriber::load(&cfg, std::path::Path::new(model)) {
         Ok(s) => s,

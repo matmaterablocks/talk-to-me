@@ -12,17 +12,11 @@ Same idea, same text rules and same word list / fixes files as the Windows app; 
 
 ## Install
 
-1. Download `TalkToMe-Mac.dmg` from the [latest release](https://github.com/matmaterablocks/talk-to-me/releases/latest),
-   open it and drag **Talk To Me** into **Applications**.
-2. Open it from Applications. The app isn't signed by Apple (that needs a paid Apple Developer ID), so macOS
-   says it can't check it: click **Done**, then open **System Settings > Privacy & Security**, scroll down to
-   "Talk To Me was blocked" and click **Open Anyway**.
-3. The Setup window asks for two permissions and downloads the speech model (about 500 MB, once):
-   - **Microphone**: so it can hear you while you hold the keys.
-   - **Accessibility**: so it can notice the talk keys and paste. Switch Talk To Me on in the list.
+1. Download [TalkToMe-Mac.dmg](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Mac.dmg) and drag Talk To Me into Applications.
+2. First open: System Settings > Privacy & Security > **Open Anyway**.
+3. Allow the Microphone and Accessibility. Hold **Control + Option** and talk.
 
-A microphone icon appears in the menu bar. That menu has everything: Fast / Accurate, talk keys, scratchpad,
-word list, fixes, settings.
+After an update, switch Accessibility off and on for Talk To Me.
 
 ## Using it
 
@@ -44,24 +38,18 @@ plus at most one F-key). Shift and Command keep their extra jobs unless they're 
 Voice commands ("new line", "bullet list ... end list", "bold ... end bold", "comma", "open paren" ...)
 are listed in the menu under Voice commands.
 
+**Accurate** (the default: Whisper large-v3 turbo, a one-time 630 MB download on first start) is slower but
+makes fewer mistakes on longer takes; short phrases still go through Fast unless you turn on More settings >
+Full accurate, and everything uses Fast until the download is done.
 **Fast** (small English model) is well under a second after you let go on Apple silicon.
-**Accurate** (Whisper large-v3 turbo, a one-time 630 MB download when you first pick it) is slower; short
-phrases still go through Fast unless you turn on More settings > Full accurate.
 
 Files: settings, `words.txt` and `fixes.txt` are in `~/Library/Application Support/TalkToMe`;
 the log is `~/Library/Logs/TalkToMe/talktome.log`.
 
 ## Updates
 
-The app checks the latest release's `VERSION-mac` file (20 s after start, then every 6 hours) and, if
-there's a newer version, says so in the menu. It never installs anything by itself. To update:
-
-1. Menu bar icon > **Download version ...**, then quit Talk To Me.
-2. Open the download, drag Talk To Me into Applications and choose **Replace**.
-3. Open it. If macOS blocks it, click **Open Anyway** in Privacy & Security again.
-4. **Switch Accessibility off and on again** (Privacy & Security > Accessibility > Talk To Me). Because the
-   app isn't signed by Apple, macOS turns that permission off after every update, even though it may still look
-   on. The Setup window opens by itself and points there.
+The menu says when there's a new version (it never installs anything by itself). Quit Talk To Me, drag the
+new one into Applications, open it, then switch Accessibility off and on for Talk To Me.
 
 ## For developers
 

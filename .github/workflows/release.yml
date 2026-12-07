@@ -1,7 +1,8 @@
 # Publishing an update: change the VERSION file (e.g. 1.0.0 -> 1.0.1) and push to main.
 # This workflow then tags v<VERSION> and publishes a release with:
 #   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the packaged app; built by build-windows.yml)
-#   TalkToMe.zip                                             (the source version, for script installs)
+#   TalkToMe.zip                                             (the source version, for script installs; includes
+#                                                             TalkToMe.exe, the launcher built by build-windows.yml)
 #   VERSION                                                  (what installed copies check for updates)
 #   TalkToMe-Mac.dmg, VERSION-mac                            (the Mac app; built by build-mac.yml. If the Mac
 #                                                             build fails, Windows still ships without it)
@@ -52,6 +53,10 @@ jobs:
         with:
           name: windows-installer
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-launcher
+          path: dist/TalkToMe
       - uses: actions/download-artifact@v4
         if: needs.mac.result == 'success'
         with:

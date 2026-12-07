@@ -1,0 +1,34 @@
+// Name, icon and version that Windows shows for TalkToMe.exe (microphone privacy list, mic-in-use
+// icon, Task Manager, file Properties). VER_* come from VERSION via build.sh.
+#include <winver.h>
+
+1 ICON "../../talktome.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VER_A,VER_B,VER_C,0
+PRODUCTVERSION VER_A,VER_B,VER_C,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Talk To Me"
+      VALUE "FileDescription", "Talk To Me"
+      VALUE "FileVersion", VER_STR
+      VALUE "InternalName", "TalkToMe"
+      VALUE "OriginalFilename", "TalkToMe.exe"
+      VALUE "ProductName", "Talk To Me"
+      VALUE "ProductVersion", VER_STR
+      VALUE "Comments", "Starts Talk To Me with its Python. Source: https://github.com/matmaterablocks/talk-to-me/tree/main/packaging/launcher"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

@@ -134,7 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if !self.settings.bool("onboarded") && self.setup.model.allSet { self.settings["onboarded"] = true }
                     self.refreshIcon()
                 }
-                if !self.isFast { await self.loadAccurate(announce: false) }
+                // First start on Accurate: say that Fast works while Accurate's one-time download runs.
+                if !self.isFast { await self.loadAccurate(announce: !Transcriber.isDownloaded(self.accurateModel)) }
             } catch {
                 Log.error("Couldn't load \(fast): \(error.localizedDescription)")
                 await MainActor.run {
@@ -620,12 +621,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let a = NSAlert()
         a.messageText = "Installing Talk To Me \(n)"
         a.informativeText = """
-        The new version is downloading. Then:
-
-        1. Quit Talk To Me (menu bar icon > Quit).
-        2. Open the download and drag Talk To Me into Applications. Choose Replace.
-        3. Open Talk To Me. If macOS says it can't check it, go to System Settings > Privacy & Security and click Open Anyway.
-        4. In Privacy & Security > Accessibility, switch Talk To Me off, then on again. macOS asks for this after every update. The Setup window will walk you through it.
+        1. Quit Talk To Me, then drag the new one into Applications (Replace).
+        2. Open it. If blocked: Privacy & Security > Open Anyway.
+        3. Switch Accessibility off and on for Talk To Me.
         """
         a.addButton(withTitle: "OK")
         a.runModal()

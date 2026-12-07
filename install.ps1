@@ -63,10 +63,14 @@ foreach ($f in $files) {
 Get-ChildItem -Path $src -File | Unblock-File -ErrorAction SilentlyContinue   # clear "downloaded from the internet" marks
 
 # Stop a running copy so its files can be replaced.
-Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='TalkToMe.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like "*talktome.py*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 foreach ($f in $files) { Copy-Item -Force (Join-Path $src $f) $dest }
+# TalkToMe.exe: small launcher so Windows shows "Talk To Me" (not "Python") using the microphone.
+# Release zips include it; a plain copy of the source code doesn't, and then pythonw.exe is used as before.
+$launcherSrc = Join-Path $src "TalkToMe.exe"
+if (Test-Path $launcherSrc) { Copy-Item -Force $launcherSrc $dest }
 Remove-Item -Recurse -Force (Join-Path $dest "update") -ErrorAction SilentlyContinue   # a half-finished self-update
 if (Test-Path (Join-Path $dest "config.json")) { Write-Host "Keeping your existing settings (config.json)." }
 else { Set-Content -Path (Join-Path $dest "config.json") -Value '{ "auto_update": false }' -Encoding ascii }  # new install: ask before updating
@@ -129,10 +133,16 @@ if ($rc -ne 0) { Fail "Couldn't download the speech models. Check your internet 
 
 # 5. Shortcuts: Startup (runs at sign-in), Start menu and Desktop. Opening one while the app runs restarts it.
 Step "Adding shortcuts"
+$run = $pyw
+if (Test-Path (Join-Path $dest "TalkToMe.exe")) {
+    # Lives beside python.exe so Python finds the venv by itself (see packaging/launcher/launcher.c).
+    $run = Join-Path $venv "Scripts\TalkToMe.exe"
+    Copy-Item -Force (Join-Path $dest "TalkToMe.exe") $run
+}
 $ws = New-Object -ComObject WScript.Shell
 foreach ($folder in "Startup", "Programs", "Desktop") {
     $s = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) "Talk To Me.lnk"))
-    $s.TargetPath = $pyw
+    $s.TargetPath = $run
     $s.Arguments = "`"$dest\talktome.py`""
     $s.WorkingDirectory = $dest
     $s.IconLocation = "$dest\talktome.ico,0"
@@ -141,7 +151,7 @@ foreach ($folder in "Startup", "Programs", "Desktop") {
 }
 
 # 6. Launch --------------------------------------------------------------------------------------
-Start-Process -FilePath $pyw -ArgumentList "`"$dest\talktome.py`"" -WorkingDirectory $dest
+Start-Process -FilePath $run -ArgumentList "`"$dest\talktome.py`"" -WorkingDirectory $dest
 Write-Host ""
 Write-Host "Talk To Me is installed and starting (a mic icon appears in the system tray)." -ForegroundColor Green
 Write-Host "Hold Ctrl+Win, speak, and let go: the text is typed where your cursor is."

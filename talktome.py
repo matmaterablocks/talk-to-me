@@ -50,9 +50,10 @@ DEFAULT_CONFIG = {
     # Keys you hold together to talk. Names as the `keyboard` library reports them,
     # without "left"/"right". Examples: ["ctrl", "windows"], ["ctrl", "alt"], ["right ctrl"].
     "hotkey": ["ctrl", "windows"],
-    # faster-whisper model. New installs start on Fast ("small.en", ~0.5 s after you let go on a GPU);
-    # "large-v3-turbo" is Accurate (~1.5 s). Switch any time with Ctrl+Win+Shift or the tray's Speed menu.
-    "model": "small.en",
+    # faster-whisper model. New installs start on Accurate ("large-v3-turbo", ~1.5 s after you let go on a GPU,
+    # but phrases under accurate_short_seconds go through Fast, ~0.5 s). "small.en" is Fast.
+    # Switch any time with Ctrl+Win+Shift or the tray's Speed menu.
+    "model": "large-v3-turbo",
     "device": "auto",            # "auto", "cuda" or "cpu"
     # "auto" -> int8_float16 on GPU (4x faster than float16 on a T1200), int8 on CPU.
     "compute_type": "auto",
@@ -282,8 +283,62 @@ def apply_pending_update() -> None:
         log.exception("Could not install the downloaded update")
 
 
+# --------------------------------------------------------------------------- Branded launcher
+LAUNCHER = "TalkToMe.exe"
+
+
+def use_branded_launcher() -> None:
+    """Script installs: makes sure the app runs as venv\\Scripts\\TalkToMe.exe (packaging/launcher), so
+    Windows lists "Talk To Me", not "Python", for the microphone. Started any other way (an older shortcut
+    to pythonw.exe), it points the shortcuts at TalkToMe.exe and hands over to it. Costs one small file
+    compare at startup; nothing while you dictate."""
+    if FROZEN or sys.platform != "win32" or len(sys.argv) > 1 or sys.prefix == sys.base_prefix:
+        return
+    src, dst = APP_DIR / LAUNCHER, Path(sys.prefix) / "Scripts" / LAUNCHER
+    if not src.is_file():
+        return
+    try:
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            old = dst.with_name("TalkToMe.old.exe")
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass  # still running from before an update; removed next time
+            if dst.exists():
+                dst.replace(old)  # Windows lets a running .exe be renamed, not overwritten
+            import shutil
+            shutil.copy2(src, dst)
+            log.info("Installed %s %s", LAUNCHER, APP_VERSION)
+    except OSError as e:
+        log.warning("Could not install %s: %s", LAUNCHER, e)
+        return
+    if Path(sys.executable).name.lower() == LAUNCHER.lower() or os.environ.get("TALKTOME_NO_LAUNCHER"):
+        return
+    import subprocess
+    no_window, detached = 0x08000000, 0x00000008 | 0x00000200
+    lnk = str(dst).replace("'", "''")
+    ps = ("$ws = New-Object -ComObject WScript.Shell; foreach ($f in 'Startup','Programs','Desktop') { "
+          "$p = Join-Path ([Environment]::GetFolderPath($f)) 'Talk To Me.lnk'; if (Test-Path $p) { "
+          "$s = $ws.CreateShortcut($p); if ($s.TargetPath -like '*\\pythonw.exe' -and $s.Arguments -like '*talktome.py*') "
+          f"{{ $s.TargetPath = '{lnk}'; $s.Save() }} }} }}")
+    try:
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                         creationflags=no_window, close_fds=True)
+        env = {k: v for k, v in os.environ.items() if k.upper() != "__PYVENV_LAUNCHER__"}
+        env["TALKTOME_NO_LAUNCHER"] = "1"  # if TalkToMe.exe can't start Python it runs pythonw.exe: no loop
+        subprocess.Popen([str(dst), str(APP_DIR / "talktome.py")], cwd=str(APP_DIR), env=env,
+                         close_fds=True, creationflags=detached)
+    except OSError as e:
+        log.warning("Could not start %s: %s", LAUNCHER, e)
+        return
+    log.info("Handing over to %s.", LAUNCHER)
+    logging.shutdown()
+    os._exit(0)
+
+
 if __name__ == "__main__":
     apply_pending_update()
+    use_branded_launcher()
 
 
 # --------------------------------------------------------------------------- CUDA DLLs
@@ -1274,7 +1329,7 @@ SPEED_PRESETS = [
     ("Accurate", "large-v3-turbo"),      # ~1.5 s after you let go
     ("Fast", "small.en"),                # ~0.5 s, a few more mistakes
 ]
-# Computers without an NVIDIA GPU run on the CPU, where large-v3-turbo is too slow. The installer
+# Computers without an NVIDIA GPU run on the CPU, where large-v3-turbo is too slow (~7 s). The installer
 # then writes smaller models into config.json, e.g. {"speed_presets": {"Accurate": "small.en", "Fast": "base.en"}}.
 if isinstance(CFG.get("speed_presets"), dict) and CFG["speed_presets"]:
     SPEED_PRESETS = [(str(k), str(v)) for k, v in CFG["speed_presets"].items()]
@@ -1352,7 +1407,18 @@ class Transcriber:
         self.name = ""
         self.cache: dict = {}          # model name -> (WhisperModel, device)
         self.last_used = 0.0
-        self.load(CFG["model"])
+        self.load(self._first_model())
+
+    @staticmethod
+    def _first_model() -> str:
+        """Packaged app, first start: Accurate's model isn't downloaded yet (~1.6 GB) and Fast's is much smaller,
+        so start on Fast to be usable sooner. The App moves to CFG["model"] once its background download is done."""
+        want = CFG["model"]
+        fast = SPEED_PRESETS[-1][1] if len(SPEED_PRESETS) > 1 else want
+        if FROZEN and want != fast and not os.path.isdir(want) and not (MODELS_DIR / want / "model.bin").is_file():
+            log.info("%s isn't downloaded yet: starting on %s while it downloads.", want, fast)
+            return fast
+        return want
 
     def _build(self, name: str):
         from faster_whisper import WhisperModel
@@ -3104,6 +3170,15 @@ class App:
                 self.transcriber.preload(m)
             except Exception as e:
                 log.warning("Could not preload %s: %s", m, e)
+        # First start began on Fast while Accurate downloaded (Transcriber._first_model): move to the chosen mode now.
+        want = CFG["model"]
+        if want != self.transcriber.name and want in self.transcriber.cache:
+            while self.active:  # not in the middle of a take
+                time.sleep(0.2)
+            self.transcriber.load(want)
+            self._refresh_tray()
+            label = next((l for l, m in SPEED_PRESETS if m == want), "Accurate")
+            self._flash(f"{label} mode ready", PILL_COLOR, "\u25CF")
 
     def _flash(self, text: str, color: str, symbol: str, seconds: float = 1.5) -> None:
         self._flash_id = getattr(self, "_flash_id", 0) + 1
@@ -3258,7 +3333,7 @@ def _force_stop_old() -> None:
         return
     import subprocess
     script = str(Path(__file__).resolve()).replace("'", "''")
-    cmd = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" | "
+    cmd = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe' or Name='TalkToMe.exe'\" | "
            f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{script}') "
            f"-and $_.ProcessId -notin {os.getpid()},{os.getppid()} }} | "  # ppid: the venv's launcher stub
            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")

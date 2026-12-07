@@ -32,6 +32,11 @@ word list, fixes, settings.
 | Add Shift while holding | switch Fast / Accurate |
 | Add Command while holding | talk into the scratchpad instead |
 | Press any other key while holding | cancel (it was a shortcut) |
+| Double-tap ⌃⌥ | hands-free: talk with no keys held, then press any key to paste (Esc cancels) |
+
+Words always go where you started talking. If you switch apps mid-take, Talk To Me switches back, pastes,
+and returns you to the app you were in; only if that app has quit do the words go to the scratchpad.
+Shortcuts (with ⌘, ⌃ or ⌥) don't stop a hands-free take, so you can switch apps while it listens.
 
 Talk keys can be changed to **Fn / Globe**, **right Option** or **right Command** in the menu, or to keys of
 your own: **Talk keys > Choose my own...**, then hold the keys you want (any modifier keys, alone or together,

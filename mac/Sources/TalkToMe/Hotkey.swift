@@ -20,6 +20,8 @@ final class Hotkey {
     var onRelease: @MainActor () -> Void = {}
     /// A normal key pressed while the talk keys are held (so it was a shortcut, not dictation).
     var onOtherKey: @MainActor () -> Void = {}
+    /// A normal key pressed while the talk keys are up (stops a hands-free take). Passes the modifier flags.
+    var onLooseKey: @MainActor (Int, NSEvent.ModifierFlags) -> Void = { _, _ in }
     var onShift: @MainActor () -> Void = {}
     var onCommand: @MainActor () -> Void = {}
 
@@ -64,7 +66,7 @@ final class Hotkey {
             if combo.keyCodes.contains(code) {
                 state.key(code, isDown: true)   // an F-key that is part of the talk keys
             } else {
-                if held { onOtherKey() }
+                if held { onOtherKey() } else { onLooseKey(code, e.modifierFlags) }
                 return
             }
         case .keyUp:

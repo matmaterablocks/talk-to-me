@@ -15,6 +15,12 @@ public final class Settings {
         // Accurate mode sends phrases shorter than this through Fast; "full_accurate" turns that off.
         "accurate_short_seconds": 3.0,
         "full_accurate": false,
+        // Double-tap the talk keys for hands-free: it listens until you press any key, then pastes where you
+        // started talking. Esc throws the take away. The first tap must be shorter than min_hold_seconds
+        // (those are dropped anyway), so a normal hold never waits for a second tap.
+        "double_tap_handsfree": true,
+        "double_tap_seconds": 0.4,
+        // A single quick tap starts hands-free (no double tap needed).
         "tap_to_toggle": false,
         "tap_max_seconds": 0.35,
         "tap_limit_seconds": 300.0,      // a tapped-on take ends by itself after 5 minutes
@@ -28,7 +34,8 @@ public final class Settings {
         "preroll_ms": 400,
         "release_tail_ms": 200,
         "release_tail_smart": true,
-        // Paste only into the app you started talking in. If you switched apps, the words go to the scratchpad.
+        // Paste into the app you started talking in, even if you've switched apps since: it switches back,
+        // pastes, and returns you to where you were. If that app has quit, the words go to the scratchpad.
         "paste_guard": true,
         "add_trailing_space": true,
         "remove_fillers": true,

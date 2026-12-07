@@ -59,7 +59,14 @@ impl Default for Config {
     }
 }
 
+/// Where config.json lives: next to TalkToMe.exe when one is there (a portable copy you can
+/// try without installing), otherwise %APPDATA%\TalkToMe-rs.
 pub fn app_dir() -> PathBuf {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) {
+        if dir.join("config.json").is_file() {
+            return dir;
+        }
+    }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("TalkToMe-rs")
 }

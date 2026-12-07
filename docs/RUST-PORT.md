@@ -21,10 +21,21 @@ Swift + WhisperKit (`mac/`).
 | pystray tray | `tray-icon` + `muda` menus |
 | updater.py + Inno Setup | GitHub releases + signed single-exe updater (checksum check kept) |
 
-**First benchmark to run** (before going further): same clips, same T1200 laptop, whisper.cpp
-small.en / large-v3-turbo vs the Python numbers (turbo ~1.5 s, small ~0.5 s per take on GPU; CPU
-small.en 1.3-1.85 s). whisper.cpp should match or beat these; if turbo on the T1200 is slower,
-try q8_0 vs q5_0 and flash attention before moving on.
+**Benchmark, 12/7 on GDH9YD3 (T1200 4 GB, Xeon W-11855M), TTS clips, median of 5 warm runs, seconds:**
+
+| Clip | Python turbo (GPU) | Rust turbo q5_0 (CUDA) | Python small.en (GPU) | Rust small.en (CUDA) | Rust small.en (CPU) |
+|---|---|---|---|---|---|
+| 2.7 s | 3.09 | **0.67** | 0.74 | **0.36** | 0.89 |
+| 5.7 s | 3.14 | **1.32** | 0.82 | **0.79** | 1.06 |
+| 17.8 s | 3.33 | **2.96** | **1.10** | 1.86 | - |
+| model load + warm-up | 2.82 | **1.58** | 0.85 | 1.04 | 1.38 |
+
+(Python CPU small.en measured 1.3-1.85 s on 11/30.) q8_0 turbo ≈ q5_0. What it took: encoder window sized to the take
+(`trim_encoder`, same rule as Python's chunk_length; the full 30 s window costs ~4.3 s turbo / ~2 s small),
+no temperature fallback, whisper.cpp built with clang-cl (MSVC's build was ~10x slower on CPU). Still slower: long
+takes in Fast (whisper.cpp's decoder). The first Vulkan build was slow and repeated words; re-test with the fixes.
+
+Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as today), Vulkan 57 MB (no extra DLLs).
 
 ## In this first PR (core loop)
 

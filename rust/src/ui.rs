@@ -163,8 +163,11 @@ const CMD_QUIT: usize = 9;
 unsafe fn tray_menu(hwnd: HWND) {
     let s = STATUS.lock().map(|s| (s.fast, s.full_accurate, s.has_accurate)).unwrap_or((false, false, false));
     let (fast, full, has_acc) = s;
+    // Same layout as the Python app: everyday items on top, tuning knobs under More settings.
     let m = CreatePopupMenu();
-    let item = |id: usize, label: &str, checked: bool, enabled: bool| {
+    let speed = CreatePopupMenu();
+    let more = CreatePopupMenu();
+    let item = |menu: HMENU, id: usize, label: &str, checked: bool, enabled: bool| {
         let mut flags = MF_STRING;
         if checked {
             flags |= MF_CHECKED;
@@ -173,20 +176,27 @@ unsafe fn tray_menu(hwnd: HWND) {
             flags |= MF_GRAYED;
         }
         let l = wide(label);
-        AppendMenuW(m, flags, id, l.as_ptr());
+        AppendMenuW(menu, flags, id, l.as_ptr());
     };
-    item(CMD_ACCURATE, "Accurate", !fast, has_acc);
-    item(CMD_FAST, "Fast", fast, true);
+    let submenu = |label: &str, sub: HMENU| {
+        let l = wide(label);
+        AppendMenuW(m, MF_POPUP, sub as usize, l.as_ptr());
+    };
+    item(m, 0, "Hold Ctrl + Win to talk", false, false);
+    item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !fast, has_acc);
+    item(speed, CMD_FAST, "Fast", fast, true);
+    submenu("Speed (Ctrl+Win+Shift)", speed);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-    item(CMD_FULL, "Full accurate (Accurate for short phrases too)", full, has_acc);
-    item(CMD_SETTINGS, "Open settings file", false, true);
+    item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", full, has_acc);
+    item(more, CMD_SETTINGS, "Open settings file", false, true);
+    submenu("More settings", more);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-    item(CMD_QUIT, "Quit Talk To Me", false, true);
+    item(m, CMD_QUIT, "Quit Talk To Me", false, true);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd); // so the menu closes when you click elsewhere
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
-    DestroyMenu(m);
+    DestroyMenu(m); // also destroys the submenus
     match cmd {
         CMD_ACCURATE => emit(Event::SetFast(false)),
         CMD_FAST => emit(Event::SetFast(true)),

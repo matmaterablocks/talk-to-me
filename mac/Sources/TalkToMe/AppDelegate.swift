@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var armed = false            // one quick tap so far: a second one soon after turns on hands-free
     private var latchedAt = Date()
     private var armTask: Task<Void, Never>?
+    private var clickWatch: Any?
     private var toScratch = false
     private var pressedAt = Date()
     private var frontApp: pid_t?
@@ -57,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onRelease = { [weak self] in self?.released() }
         hotkey.onOtherKey = { [weak self] in self?.otherKey() }
         hotkey.onLooseKey = { [weak self] code, flags in self?.looseKey(code, flags) }
+        hotkey.onModifierTap = { [weak self] in self?.stopHandsFree(cancel: false) }
+        hotkey.onSpace = { [weak self] in self?.spaceWhileHeld() }
         catcher.onKey = { [weak self] code in self?.stopHandsFree(cancel: code == 53) }  // 53 = Esc
         hotkey.onShift = { [weak self] in self?.shiftWhileHeld() }
         hotkey.onCommand = { [weak self] in self?.commandWhileHeld() }
@@ -247,10 +250,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         armTask?.cancel()
         latched = true
         let (c, s) = listeningStyle()
-        pill.show(toScratch ? "Hands-free \u{2192} scratchpad, any key stops" : "Hands-free \u{2014} any key pastes, esc cancels", c, s)
+        pill.show(toScratch ? "Hands-free \u{2192} scratchpad" : "Hands-free \u{2014} any key or click stops", c, s)
         catcher.passCodes = hotkey.combo.keyCodes
         if !catcher.start() { Log.info("Hands-free: couldn't catch the stop key; it will also reach the app") }
         Log.info("Hands-free on")
+        if clickWatch == nil {
+            clickWatch = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stopHandsFree(cancel: false) }
+            }
+        }
         let s0 = session
         let limit = settings.double("tap_limit_seconds")
         latchLimit?.cancel()
@@ -262,11 +270,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func stopWatchingClicks() {
+        if let w = clickWatch { NSEvent.removeMonitor(w) }
+        clickWatch = nil
+    }
+
+    /// Talk keys + Space: straight into hands-free.
+    private func spaceWhileHeld() {
+        guard recording, !latched, settings.bool("double_tap_handsfree") else { return }
+        latched = true
+        latchedAt = Date()
+        goHandsFree()
+    }
+
     private func stopHandsFree(cancel dropIt: Bool) {
         guard recording, latched, !armed else { return }
         latched = false
         latchLimit?.cancel()
         catcher.stop()
+        stopWatchingClicks()
         Log.info(dropIt ? "Hands-free take cancelled" : "Hands-free take stopped")
         if dropIt { cancel() } else { finish(session) }
     }
@@ -309,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         armTask?.cancel()
         latchLimit?.cancel()
         catcher.stop()
+        stopWatchingClicks()
         _ = recorder.end()
         pill.hide()
     }

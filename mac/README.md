@@ -32,7 +32,7 @@ word list, fixes, settings.
 | Add Shift while holding | switch Fast / Accurate |
 | Add Command while holding | talk into the scratchpad instead |
 | Press any other key while holding | cancel (it was a shortcut) |
-| Double-tap ⌃⌥ | hands-free: talk with no keys held, then press any key to paste (Esc cancels) |
+| Double-tap ⌃⌥, or ⌃⌥ + Space | hands-free: talk with no keys held; any key or a click pastes (Esc cancels) |
 
 Words always go where you started talking. If you switch apps mid-take, Talk To Me switches back, pastes,
 and returns you to the app you were in; only if that app has quit do the words go to the scratchpad.

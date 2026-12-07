@@ -19,7 +19,7 @@ public final class Settings {
         // started talking. Esc throws the take away. The first tap must be shorter than min_hold_seconds
         // (those are dropped anyway), so a normal hold never waits for a second tap.
         "double_tap_handsfree": true,
-        "double_tap_seconds": 0.4,
+        "double_tap_seconds": 0.5,
         // A single quick tap starts hands-free (no double tap needed).
         "tap_to_toggle": false,
         "tap_max_seconds": 0.35,

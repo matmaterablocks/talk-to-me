@@ -39,9 +39,10 @@ plus at most one F-key). Shift and Command keep their extra jobs unless they're 
 Voice commands ("new line", "bullet list ... end list", "bold ... end bold", "comma", "open paren" ...)
 are listed in the menu under Voice commands.
 
+**Accurate** (the default: Whisper large-v3 turbo, a one-time 630 MB download on first start) is slower but
+makes fewer mistakes on longer takes; short phrases still go through Fast unless you turn on More settings >
+Full accurate, and everything uses Fast until the download is done.
 **Fast** (small English model) is well under a second after you let go on Apple silicon.
-**Accurate** (Whisper large-v3 turbo, a one-time 630 MB download when you first pick it) is slower; short
-phrases still go through Fast unless you turn on More settings > Full accurate.
 
 Files: settings, `words.txt` and `fixes.txt` are in `~/Library/Application Support/TalkToMe`;
 the log is `~/Library/Logs/TalkToMe/talktome.log`.

@@ -125,7 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if !self.settings.bool("onboarded") && self.setup.model.allSet { self.settings["onboarded"] = true }
                     self.refreshIcon()
                 }
-                if !self.isFast { await self.loadAccurate(announce: false) }
+                // First start on Accurate: say that Fast works while Accurate's one-time download runs.
+                if !self.isFast { await self.loadAccurate(announce: !Transcriber.isDownloaded(self.accurateModel)) }
             } catch {
                 Log.error("Couldn't load \(fast): \(error.localizedDescription)")
                 await MainActor.run {

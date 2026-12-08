@@ -72,6 +72,7 @@ fn main() {
         let warmer_thread = fast.warmer().filter(|_| cfg.use_gpu && cfg.keep_gpu_awake).map(|mut w| {
             let holding = holding.clone();
             let pulsing = pulsing.clone();
+            let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
             std::thread::spawn(move || loop {
                 std::thread::park();
                 while holding.load(std::sync::atomic::Ordering::Relaxed) {
@@ -82,7 +83,7 @@ fn main() {
                         }
                         w.pulse();
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(gap);
                 }
             })
         });
@@ -133,8 +134,8 @@ fn main() {
                 }
                 hotkey::Event::Stop => {
                     let released = Instant::now();
-                    set_holding(false);
                     if cancelled {
+                        set_holding(false);
                         mic.stop();
                         continue;
                     }
@@ -147,6 +148,8 @@ fn main() {
                     if !skipped_tail {
                         std::thread::sleep(Duration::from_millis(tail - probe));
                     }
+                    // The GPU stays busy through the tail so its clocks haven't dropped when the take starts.
+                    set_holding(false);
                     let audio = mic.stop();
                     if audio.len() < audio::WHISPER_RATE as usize / 4 {
                         ui::hide(); // accidental tap

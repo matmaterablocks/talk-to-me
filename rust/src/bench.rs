@@ -100,7 +100,8 @@ pub fn run(args: &[String]) -> i32 {
         }
         stt.trim = true;
         if idle {
-            for pulse in [false, true] {
+            for gap in [None, Some(100u64), Some(20), Some(0)] {
+                let pulse = gap.is_some();
                 if pulse && warmer.is_none() {
                     continue;
                 }
@@ -111,7 +112,7 @@ pub fn run(args: &[String]) -> i32 {
                         let held = Instant::now();
                         while held.elapsed().as_millis() < 1500 {
                             w.pulse();
-                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            std::thread::sleep(std::time::Duration::from_millis(gap.unwrap_or(0)));
                         }
                     }
                     let t = Instant::now();
@@ -121,7 +122,7 @@ pub fn run(args: &[String]) -> i32 {
                 times.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 println!(
                     "        after 3 s idle{}: median {:.3} s  min {:.3} s",
-                    if pulse { " + 1.5 s keep-awake" } else { "" },
+                    gap.map(|g| format!(" + 1.5 s keep-awake (gap {g} ms)")).unwrap_or_default(),
                     times[times.len() / 2],
                     times[0]
                 );

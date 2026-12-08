@@ -32,6 +32,8 @@ pub struct Config {
     pub trim_encoder: bool,
     /// While you hold the keys, run tiny passes so a laptop GPU is at full speed when you let go.
     pub keep_gpu_awake: bool,
+    /// Pause between keep-awake passes while the keys are held (lower = GPU stays clocked higher).
+    pub keep_awake_gap_ms: u64,
     /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
@@ -56,6 +58,7 @@ impl Default for Config {
             flash_attn: true,
             gpu_device: 0,
             keep_gpu_awake: true,
+            keep_awake_gap_ms: 20,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

@@ -811,7 +811,7 @@ impl PersonalLists {
                         (py_len, fancy_regex::escape(h).replace(' ', r"\s+"))
                     })
                     .collect();
-                alts.sort_by(|a, b| b.0.cmp(&a.0));
+                alts.sort_by_key(|a| std::cmp::Reverse(a.0));
                 let pat = format!(
                     r"(?<![\w'])(?:{})(?!\w)(?!'(?!s\b)\w)",
                     alts.into_iter().map(|a| a.1).collect::<Vec<_>>().join("|")

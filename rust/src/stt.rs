@@ -13,6 +13,8 @@ pub struct Transcriber {
     pub trim: bool,
     pub fallback: bool,
     language: String,
+    /// The settings file's initial_prompt: used when the word list is empty.
+    base_prompt: String,
     prompt: String,
 }
 
@@ -38,6 +40,7 @@ impl Transcriber {
             trim: cfg.trim_encoder,
             fallback: false,
             language: cfg.language.clone(),
+            base_prompt: cfg.initial_prompt.clone(),
             prompt: cfg.initial_prompt.clone(),
         };
         let _ = t.transcribe(&vec![0.0; crate::audio::WHISPER_RATE as usize]); // warm-up
@@ -55,11 +58,10 @@ impl Transcriber {
         Some(Warmer { state })
     }
 
-    /// The word-list hint for the next takes (Whisper's initial prompt). Empty = the settings file's initial_prompt.
-    pub fn set_hint(&mut self, hint: &str) {
-        if !hint.is_empty() {
-            self.prompt = hint.to_string();
-        }
+    /// Whisper's initial prompt for the next pass: the word-list hint (empty = the settings file's
+    /// initial_prompt), then the end of what this take has said so far, like the Python app.
+    pub fn set_prompt(&mut self, hint: &str, context: &str) {
+        self.prompt = prompt_text(if hint.is_empty() { &self.base_prompt } else { hint }, context);
     }
 
     pub fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
@@ -179,7 +181,23 @@ impl Transcriber {
 
     pub fn pulse(&mut self) {}
 
-    pub fn set_hint(&mut self, _: &str) {}
+    pub fn set_prompt(&mut self, _: &str, _: &str) {}
+}
+
+/// `hint. <last 200 characters of context>` (either part may be empty).
+#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows app and tests
+pub fn prompt_text(hint: &str, context: &str) -> String {
+    let context = context.trim();
+    if context.is_empty() {
+        return hint.to_string();
+    }
+    let skip = context.chars().count().saturating_sub(200);
+    let tail: String = context.chars().skip(skip).collect();
+    if hint.is_empty() {
+        tail
+    } else {
+        format!("{hint}. {tail}")
+    }
 }
 
 #[allow(dead_code)]
@@ -187,4 +205,16 @@ fn physical_cores() -> i32 {
     // Logical / 2 matches hyper-threaded laptops (the Python app's cpu_threads = physical cores).
     let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     (logical / 2).max(1) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prompt_joins_hint_and_recent_context() {
+        assert_eq!(super::prompt_text("Kubernetes, Talk To Me", ""), "Kubernetes, Talk To Me");
+        assert_eq!(super::prompt_text("", " so far "), "so far");
+        assert_eq!(super::prompt_text("Words", "so far"), "Words. so far");
+        let long = "é".repeat(250); // keeps whole characters
+        assert_eq!(super::prompt_text("", &long).chars().count(), 200);
+    }
 }

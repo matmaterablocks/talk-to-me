@@ -110,13 +110,72 @@ impl Recorder {
 
     /// Ends the take and returns it as 16 kHz mono, ready for whisper.cpp.
     pub fn stop(&self) -> Vec<f32> {
+        self.stop_from(0).0
+    }
+
+    /// Ends the take; returns the audio from `from` (a position from `next_cut`) on, as 16 kHz mono,
+    /// and the whole take's length in 16 kHz samples.
+    pub fn stop_from(&self, from: usize) -> (Vec<f32>, usize) {
         let take = {
             let mut s = self.shared.lock().unwrap();
             s.recording = false;
             std::mem::take(&mut s.take)
         };
-        resample(&take, self.rate, WHISPER_RATE)
+        let total = (take.len() as u64 * WHISPER_RATE as u64 / self.rate as u64) as usize;
+        (resample(&take[from.min(take.len())..], self.rate, WHISPER_RATE), total)
     }
+
+    /// Long takes: where to cut off the audio not yet sent (from `start` on) for a pass while you keep
+    /// talking. None until 20 s are waiting; then the quietest 300 ms after the first 15 s, if it's a
+    /// pause, or wherever it is once 27 s are waiting. Port of the Python app's _streamer.
+    pub fn next_cut(&self, start: usize) -> Option<usize> {
+        let s = self.shared.lock().unwrap();
+        if !s.recording {
+            return None;
+        }
+        find_cut(&s.take[start.min(s.take.len())..], self.rate).map(|cut| start + cut)
+    }
+
+    /// Audio between two positions from `next_cut`, as 16 kHz mono.
+    pub fn segment(&self, from: usize, to: usize) -> Vec<f32> {
+        let part: Vec<f32> = {
+            let s = self.shared.lock().unwrap();
+            let to = to.min(s.take.len());
+            s.take[from.min(to)..to].to_vec()
+        };
+        resample(&part, self.rate, WHISPER_RATE)
+    }
+}
+
+/// See `Recorder::next_cut`. Returns an offset into `pending`.
+fn find_cut(pending: &[f32], rate: u32) -> Option<usize> {
+    let rate = rate as usize;
+    if pending.len() < 20 * rate {
+        return None;
+    }
+    let frame = (rate / 20).max(1); // 50 ms
+    let rms: Vec<f32> =
+        pending.chunks_exact(frame).map(|b| (b.iter().map(|x| x * x).sum::<f32>() / frame as f32).sqrt()).collect();
+    if rms.len() < 6 {
+        return None;
+    }
+    let win: Vec<f32> = rms.windows(6).map(|w| w.iter().sum::<f32>() / 6.0).collect(); // 300 ms
+    let (lo, hi) = (15 * 20, win.len().saturating_sub(4));
+    if hi <= lo {
+        return None;
+    }
+    let i = (lo..hi).min_by(|&a, &b| win[a].total_cmp(&win[b])).unwrap_or(lo); // first quietest
+    let mut sorted = rms.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = if sorted.len() % 2 == 1 {
+        sorted[sorted.len() / 2]
+    } else {
+        (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
+    };
+    if win[i] > 0.5 * median && pending.len() < 27 * rate {
+        return None; // no pause yet: wait for one (forced cut at 27 s)
+    }
+    Some((i + 3) * frame)
 }
 
 fn quiet_at_end(audio: &[f32], rate: u32) -> bool {
@@ -162,6 +221,24 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cuts_long_takes_at_a_pause() {
+        let rate = 16_000u32;
+        let r = rate as usize;
+        let talk = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect() };
+        // 19 s: too early to cut.
+        assert_eq!(super::find_cut(&talk(19 * r), rate), None);
+        // 18 s talk, 0.5 s pause, 3 s talk: cut inside the pause.
+        let mut a = talk(18 * r);
+        a.extend(vec![0.0f32; r / 2]);
+        a.extend(talk(3 * r));
+        let cut = super::find_cut(&a, rate).expect("cut");
+        assert!(cut >= 18 * r && cut <= 18 * r + r / 2, "cut at {cut}");
+        // 22 s with no pause: wait; 27 s: forced cut.
+        assert_eq!(super::find_cut(&talk(22 * r), rate), None);
+        assert!(super::find_cut(&talk(27 * r), rate).is_some());
+    }
+
     #[test]
     fn quiet_end_detected() {
         let rate = 16_000;

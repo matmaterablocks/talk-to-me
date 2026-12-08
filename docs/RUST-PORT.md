@@ -77,7 +77,9 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
 6. ~~Personal lists~~ (done: words.txt as Whisper's hint, fixes.txt applied after cleanup, both re-read when
    edited; Fix a word dialog (select a word in the last dictation, type the fix, optionally add to the word list);
    Tray > My words; Tray > Paused.)
-7. **Long takes**: streaming commits past 20 s, live preview (off by default)
+7. ~~Long takes~~ (done: once 20 s are waiting, the audio up to the next pause (forced at 27 s) is transcribed
+   while you keep talking, with the earlier parts as context, so only the last part is left at release.
+   The Python app's live preview (off by default there) is not ported.)
 8. **Privacy defaults**: no stored text by default, capped log
 9. **Updates + installer**: ask-before-update for new installs, checksums, signed exe, config migration from the Python app
 10. **Optional Claude cleanup** (off by default)

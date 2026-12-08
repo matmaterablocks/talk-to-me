@@ -4,7 +4,8 @@
 use std::io::Write;
 
 /// `total_s`: from letting go to Ctrl+V being sent (since 12/8; earlier logs also counted the 0.25 s clipboard wait).
-pub fn take(audio_s: f32, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32) {
+/// `early_parts`: long takes, passes done while you were still talking (`stt_s` is only the last one).
+pub fn take(audio_s: f32, early_parts: usize, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32) {
     let path = crate::config::app_dir().join("talktome-rs.log");
     if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
         let _ = std::fs::remove_file(&path);
@@ -13,8 +14,9 @@ pub fn take(audio_s: f32, model: &str, skipped_tail: bool, stt_s: f32, total_s: 
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(
             f,
-            "{secs} take {audio_s:.1}s {model:8} tail {} transcribe {stt_s:.2}s release->pasted {total_s:.2}s",
-            if skipped_tail { "skipped" } else { "kept   " }
+            "{secs} take {audio_s:.1}s {model:8} tail {} transcribe {stt_s:.2}s release->pasted {total_s:.2}s{}",
+            if skipped_tail { "skipped" } else { "kept   " },
+            if early_parts > 0 { format!(" early parts {early_parts}") } else { String::new() }
         );
     }
 }

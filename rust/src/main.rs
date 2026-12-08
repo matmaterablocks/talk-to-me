@@ -22,6 +22,12 @@ mod scratch;
 #[cfg(windows)]
 mod ui;
 
+/// Loudest sample (0 = silence, 1 = full scale).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn peak(audio: &[f32]) -> f32 {
+    audio.iter().fold(0f32, |m, x| m.max(x.abs()))
+}
+
 /// Which model a take goes through: Fast, or Accurate except for short phrases (unless Full accurate).
 fn pick_accurate(cfg: &config::Config, have_accurate: bool, samples: usize) -> bool {
     have_accurate
@@ -156,6 +162,10 @@ fn main() {
                 None => format!("{icon}  {what}"),
             }
         };
+        // Long takes: parts already transcribed while you kept talking, and where the unsent audio starts.
+        let mut parts: Vec<String> = Vec::new();
+        let mut committed = 0usize;
+        let mut last_cut_check = Instant::now();
         let mut target = 0usize;
         let mut target_focus = 0usize;
         let mut cancelled = false;
@@ -168,7 +178,7 @@ fn main() {
         };
         loop {
             let ev = match held_since {
-                Some(since) if keep_awake || cfg.show_timer => {
+                Some(since) => {
                     match rx.recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) }) {
                         Ok(ev) => ev,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
@@ -194,12 +204,38 @@ fn main() {
                                     pill_color(to_scratch),
                                 );
                             }
-                            if keep_awake {
-                                let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
-                                match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
-                                    (true, Some(a)) => a.pulse(),
-                                    _ => fast.pulse(),
+                            let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
+                            let engine = match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
+                                (true, Some(a)) => a,
+                                _ => &mut fast,
+                            };
+                            // A long take: once 20 s are waiting, transcribe up to the next pause now, so
+                            // only the last part is left when you let go (each pass costs about the same).
+                            let cut = if !cancelled && last_cut_check.elapsed() >= Duration::from_millis(250) {
+                                last_cut_check = Instant::now();
+                                mic.next_cut(committed)
+                            } else {
+                                None
+                            };
+                            if let Some(cut) = cut {
+                                let chunk = mic.segment(committed, cut);
+                                committed = cut;
+                                if peak(&chunk) >= 0.01 {
+                                    let t = Instant::now();
+                                    engine.set_prompt(&lists.hint(), &parts.join(" "));
+                                    match engine.transcribe(&chunk) {
+                                        Ok(p) if !p.is_empty() => parts.push(p),
+                                        Ok(_) => {}
+                                        Err(e) => eprintln!("early pass failed: {e}"),
+                                    }
+                                    eprintln!(
+                                        "early part {:.1} s -> {:.2} s",
+                                        chunk.len() as f32 / audio::WHISPER_RATE as f32,
+                                        t.elapsed().as_secs_f32()
+                                    );
                                 }
+                            } else if keep_awake {
+                                engine.pulse();
                             }
                             continue;
                         }
@@ -218,6 +254,8 @@ fn main() {
                     cancelled = false;
                     hands_free = false;
                     mic.start();
+                    parts.clear();
+                    committed = 0;
                     held_since = Some(Instant::now());
                     shown_secs = 0;
                     to_scratch = false;
@@ -303,28 +341,40 @@ fn main() {
                     if !skipped_tail {
                         wait(released + Duration::from_millis(tail));
                     }
-                    let audio = mic.stop();
-                    if audio.len() < audio::WHISPER_RATE as usize / 4 {
+                    let (audio, total) = mic.stop_from(committed);
+                    let early = std::mem::take(&mut parts);
+                    if total < audio::WHISPER_RATE as usize / 4 {
                         ui::hide(); // accidental tap
                         continue;
                     }
-                    if audio.iter().fold(0f32, |m, x| m.max(x.abs())) < 0.002 {
-                        ui::hide(); // muted mic or dead silence (quiet speech still peaks far above this)
+                    // Silence (or a muted mic) left over: nothing to send. Same threshold as the Python app.
+                    let silent = peak(&audio) < 0.01;
+                    if silent && early.is_empty() {
+                        ui::hide();
                         continue;
                     }
                     ui::show("\u{25CF}  Transcribing", ui::BLUE);
                     let t = Instant::now();
-                    let use_accurate = pick_accurate(&cfg, has_accurate, audio.len());
+                    let use_accurate = pick_accurate(&cfg, has_accurate, total);
                     let engine = match (use_accurate, accurate.as_mut()) {
                         (true, Some(a)) => a,
                         _ => &mut fast,
                     };
                     lists.refresh(); // picks up edits to words.txt / fixes.txt (two stat calls)
                     let hint = lists.hint();
-                    engine.set_hint(&hint);
-                    let result = engine.transcribe(&audio);
+                    let result = if silent {
+                        Ok(String::new())
+                    } else {
+                        engine.set_prompt(&hint, &early.join(" "));
+                        engine.transcribe(&audio)
+                    };
+                    let result = result.map(|last| {
+                        let mut all = early.clone();
+                        all.push(last);
+                        all.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+                    });
                     ui::hide();
-                    let secs = audio.len() as f32 / audio::WHISPER_RATE as f32;
+                    let secs = total as f32 / audio::WHISPER_RATE as f32;
                     match result {
                         Ok(raw) if !text::is_junk(&raw, secs, &hint) => {
                             let (mut text, html) = text::process(&raw, &text_options(&cfg), |t| lists.fix(t));
@@ -333,8 +383,8 @@ fn main() {
                             }
                             *fixword::LAST_TEXT.lock().unwrap() = text.clone();
                             eprintln!(
-                                "{:.1} s audio -> {:.2} s ({})",
-                                audio.len() as f32 / audio::WHISPER_RATE as f32,
+                                "{secs:.1} s audio ({} early parts) -> {:.2} s ({})",
+                                early.len(),
                                 t.elapsed().as_secs_f32(),
                                 if use_accurate { "accurate" } else { "fast" }
                             );
@@ -359,7 +409,8 @@ fn main() {
                                 );
                             }
                             log::take(
-                                audio.len() as f32 / audio::WHISPER_RATE as f32,
+                                secs,
+                                early.len(),
                                 if use_accurate { "accurate" } else { "fast" },
                                 skipped_tail,
                                 stt_s,

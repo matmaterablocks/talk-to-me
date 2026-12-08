@@ -55,6 +55,13 @@ impl Transcriber {
         Some(Warmer { state })
     }
 
+    /// The word-list hint for the next takes (Whisper's initial prompt). Empty = the settings file's initial_prompt.
+    pub fn set_hint(&mut self, hint: &str) {
+        if !hint.is_empty() {
+            self.prompt = hint.to_string();
+        }
+    }
+
     pub fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
         use whisper_rs::{FullParams, SamplingStrategy};
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -171,6 +178,8 @@ impl Transcriber {
     }
 
     pub fn pulse(&mut self) {}
+
+    pub fn set_hint(&mut self, _: &str) {}
 }
 
 #[allow(dead_code)]
@@ -178,32 +187,4 @@ fn physical_cores() -> i32 {
     // Logical / 2 matches hyper-threaded laptops (the Python app's cpu_threads = physical cores).
     let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     (logical / 2).max(1) as i32
-}
-
-/// Whisper's stock phrases on silence or noise ("Thank you.", "you"). Dropped on short takes.
-const HALLUCINATIONS: &[&str] = &[
-    "thank you.",
-    "thanks for watching!",
-    "thank you for watching.",
-    "you",
-    "bye.",
-    "thanks for watching.",
-    ".",
-    "thank you so much for watching!",
-    "subtitles by the amara.org community",
-];
-
-pub fn is_junk(text: &str, samples: usize) -> bool {
-    let t = text.trim().to_lowercase();
-    t.is_empty() || (samples < 2 * crate::audio::WHISPER_RATE as usize && HALLUCINATIONS.contains(&t.as_str()))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn junk_only_on_short_takes() {
-        assert!(super::is_junk("Thank you.", 16_000));
-        assert!(!super::is_junk("Thank you.", 48_000));
-        assert!(!super::is_junk("Send it", 16_000));
-    }
 }

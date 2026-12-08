@@ -34,15 +34,40 @@ static STATE: Mutex<PillState> =
     Mutex::new(PillState { text: Vec::new(), color: CORAL, visible: false, hide_after_ms: 0 });
 
 /// What the tray menu shows as checked; the worker thread keeps it current.
+#[derive(Clone, Copy)]
 pub struct Status {
     pub fast: bool,
     pub full_accurate: bool,
     pub has_accurate: bool,
     pub double_tap: bool,
     pub same_window: bool,
+    pub voice_formatting: bool,
+    pub voice_punctuation: bool,
+    pub auto_lists: bool,
+    pub paused: bool,
 }
-pub static STATUS: Mutex<Status> =
-    Mutex::new(Status { fast: false, full_accurate: false, has_accurate: false, double_tap: true, same_window: true });
+pub static STATUS: Mutex<Status> = Mutex::new(Status {
+    fast: false,
+    full_accurate: false,
+    has_accurate: false,
+    double_tap: true,
+    same_window: true,
+    voice_formatting: true,
+    voice_punctuation: true,
+    auto_lists: true,
+    paused: false,
+});
+
+/// Settings the tray flips on and off.
+#[derive(Clone, Copy, Debug)]
+pub enum Setting {
+    FullAccurate,
+    DoubleTap,
+    SameWindow,
+    VoiceFormatting,
+    VoicePunctuation,
+    AutoLists,
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -166,16 +191,53 @@ const CMD_DOUBLE_TAP: usize = 5;
 const CMD_SCRATCH: usize = 6;
 const CMD_SAME_WINDOW: usize = 7;
 const CMD_QUIT: usize = 9;
+const CMD_FORMATTING: usize = 10;
+const CMD_PUNCTUATION: usize = 11;
+const CMD_AUTO_LISTS: usize = 12;
+const CMD_FIX_WORD: usize = 13;
+const CMD_EDIT_WORDS: usize = 14;
+const CMD_EDIT_FIXES: usize = 15;
+const CMD_PAUSED: usize = 16;
+const CMD_LOG: usize = 17;
+
+/// What you can say (same list as the Python app's tray).
+const VOICE_HINTS: [(&str, &str); 11] = [
+    ("\"new line\" / \"new paragraph\"", "Line breaks"),
+    ("\"bullet list\" ... \"end list\"", "Bulleted list"),
+    ("\"bullet\" before each item", "One bullet per item"),
+    ("\"numbered list\" ... \"end list\"", "1. 2. 3. list"),
+    ("\"first\" ... \"second\" ... \"third\"", "1. 2. 3. list"),
+    ("\"bold\" ... \"end bold\"", "Bold text"),
+    ("\"open paren\" ... \"close paren\"", "( )"),
+    ("\"open quote\" ... \"close quote\"", "\" \""),
+    ("\"semicolon\" / \"colon\"", "; :"),
+    ("\"dash\" / \"hyphen\"", "\u{2014} -"),
+    ("\"question mark\" / \"comma\" / \"period\"", "? , ."),
+];
+
+unsafe fn open_path(path: &std::path::Path) {
+    let p = wide(&path.to_string_lossy());
+    let open = wide("open");
+    ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), p.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+}
 
 unsafe fn tray_menu(hwnd: HWND) {
-    let s = STATUS
-        .lock()
-        .map(|s| (s.fast, s.full_accurate, s.has_accurate, s.double_tap, s.same_window))
-        .unwrap_or((false, false, false, true, true));
-    let (fast, full, has_acc, double_tap, same_window) = s;
+    let st = STATUS.lock().map(|s| *s).unwrap_or(Status {
+        fast: false,
+        full_accurate: false,
+        has_accurate: false,
+        double_tap: true,
+        same_window: true,
+        voice_formatting: true,
+        voice_punctuation: true,
+        auto_lists: true,
+        paused: false,
+    });
     // Same layout as the Python app: everyday items on top, tuning knobs under More settings.
     let m = CreatePopupMenu();
     let speed = CreatePopupMenu();
+    let voice = CreatePopupMenu();
+    let words = CreatePopupMenu();
     let more = CreatePopupMenu();
     let item = |menu: HMENU, id: usize, label: &str, checked: bool, enabled: bool| {
         let mut flags = MF_STRING;
@@ -192,49 +254,87 @@ unsafe fn tray_menu(hwnd: HWND) {
         let l = wide(label);
         AppendMenuW(m, MF_POPUP, sub as usize, l.as_ptr());
     };
+    let separator = |menu: HMENU| {
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    };
     item(m, 0, "Hold Ctrl + Win to talk", false, false);
-    if double_tap {
+    if st.double_tap {
         item(m, 0, "Double-tap Ctrl + Win: hands-free (any key pastes)", false, false);
     }
-    item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !fast, has_acc);
-    item(speed, CMD_FAST, "Fast", fast, true);
+    item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !st.fast, st.has_accurate);
+    item(speed, CMD_FAST, "Fast", st.fast, true);
     submenu("Speed (Ctrl+Win+Shift)", speed);
+    item(m, CMD_PAUSED, "Paused", st.paused, true);
+    separator(m);
+    item(voice, CMD_FORMATTING, "Voice formatting (bullets, bold)", st.voice_formatting, true);
+    item(voice, CMD_PUNCTUATION, "Spoken punctuation (semicolon, parentheses)", st.voice_punctuation, true);
+    item(voice, CMD_AUTO_LISTS, "Auto lists from first, second, third", st.auto_lists, true);
+    separator(voice);
+    item(voice, 0, "What you can say:", false, false);
+    for (say, does) in VOICE_HINTS {
+        item(voice, 0, &format!("{say}  \u{2192}  {does}"), false, false);
+    }
+    submenu("Voice commands", voice);
+    item(m, CMD_FIX_WORD, "Fix a word...", false, true);
+    item(words, CMD_EDIT_WORDS, "Edit word list (names, jargon)", false, true);
+    item(words, CMD_EDIT_FIXES, "Edit auto-fixes", false, true);
+    submenu("My words", words);
     item(m, CMD_SCRATCH, "Scratchpad (hold Ctrl+Win+Alt)", false, true);
-    AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-    item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", full, has_acc);
-    item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", double_tap, true);
-    item(more, CMD_SAME_WINDOW, "Paste back where I started talking", same_window, true);
-    item(more, CMD_SETTINGS, "Open settings file", false, true);
+    separator(m);
+    item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", st.full_accurate, st.has_accurate);
+    item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", st.double_tap, true);
+    item(more, CMD_SAME_WINDOW, "Paste back where I started talking", st.same_window, true);
+    separator(more);
+    item(more, CMD_SETTINGS, "Edit settings file (restart to apply)", false, true);
+    item(more, CMD_LOG, "Open log", false, true);
     submenu("More settings", more);
-    AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+    separator(m);
     item(m, CMD_QUIT, "Quit Talk To Me", false, true);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd); // so the menu closes when you click elsewhere
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
     DestroyMenu(m); // also destroys the submenus
+    let lists = crate::text::LISTS.get();
     match cmd {
         CMD_ACCURATE => emit(Event::SetFast(false)),
         CMD_FAST => emit(Event::SetFast(true)),
-        CMD_FULL => emit(Event::ToggleFullAccurate),
+        CMD_FULL => emit(Event::Flip(Setting::FullAccurate)),
         CMD_DOUBLE_TAP => {
-            crate::hotkey::set_double_tap(!double_tap); // this is the hook's own thread
-            emit(Event::SetDoubleTap(!double_tap));
+            crate::hotkey::set_double_tap(!st.double_tap); // this is the hook's own thread
+            emit(Event::Flip(Setting::DoubleTap));
+        }
+        CMD_SAME_WINDOW => emit(Event::Flip(Setting::SameWindow)),
+        CMD_FORMATTING => emit(Event::Flip(Setting::VoiceFormatting)),
+        CMD_PUNCTUATION => emit(Event::Flip(Setting::VoicePunctuation)),
+        CMD_AUTO_LISTS => emit(Event::Flip(Setting::AutoLists)),
+        CMD_PAUSED => {
+            crate::hotkey::set_paused(!st.paused);
+            if let Ok(mut s) = STATUS.lock() {
+                s.paused = !st.paused;
+            }
+            set_tray_tip(if !st.paused {
+                "Talk To Me \u{2014} paused"
+            } else if st.fast {
+                "Talk To Me \u{2014} Fast"
+            } else {
+                "Talk To Me \u{2014} Accurate"
+            });
+        }
+        CMD_FIX_WORD => crate::fixword::show(),
+        CMD_EDIT_WORDS => {
+            if let Some(l) = lists {
+                open_path(&l.words_path);
+            }
+        }
+        CMD_EDIT_FIXES => {
+            if let Some(l) = lists {
+                open_path(&l.fixes_path);
+            }
         }
         CMD_SCRATCH => crate::scratch::show(),
-        CMD_SAME_WINDOW => emit(Event::SetSameWindow(!same_window)),
-        CMD_SETTINGS => {
-            let path = wide(&crate::config::app_dir().join("config.json").to_string_lossy());
-            let open = wide("open");
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                open.as_ptr(),
-                path.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            );
-        }
+        CMD_SETTINGS => open_path(&crate::config::app_dir().join("config.json")),
+        CMD_LOG => open_path(&crate::config::app_dir().join("talktome-rs.log")),
         CMD_QUIT => {
             remove_tray();
             std::process::exit(0);
@@ -349,5 +449,6 @@ pub fn init() {
         }
         Shell_NotifyIconW(NIM_ADD, &nid);
         crate::scratch::init(inst);
+        crate::fixword::init(inst);
     }
 }

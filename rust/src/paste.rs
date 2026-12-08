@@ -46,21 +46,67 @@ fn get_text() -> Option<String> {
     out
 }
 
+/// Puts raw bytes on the open clipboard under `fmt`.
+unsafe fn put(fmt: u32, bytes: &[u8]) -> bool {
+    let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+    if mem.is_null() {
+        return false;
+    }
+    let p = GlobalLock(mem) as *mut u8;
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+    GlobalUnlock(mem);
+    !SetClipboardData(fmt, mem as HANDLE).is_null()
+}
+
+fn format_id(name: &str) -> u32 {
+    let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe { RegisterClipboardFormatW(w.as_ptr()) }
+}
+
+/// The CF_HTML wrapper ("HTML Format"), same as the Python app's _cf_html.
+fn cf_html(fragment: &str) -> Vec<u8> {
+    let (pre, post) = ("<html><body><!--StartFragment-->", "<!--EndFragment--></body></html>");
+    let head = |a: usize, b: usize, c: usize, d: usize| {
+        format!(
+            "Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n"
+        )
+    };
+    let hlen = head(0, 0, 0, 0).len();
+    let start_frag = hlen + pre.len();
+    let end_frag = start_frag + fragment.len();
+    let end_html = end_frag + post.len();
+    let mut out = (head(hlen, end_html, start_frag, end_frag) + pre).into_bytes();
+    out.extend_from_slice(fragment.as_bytes());
+    out.extend_from_slice(post.as_bytes());
+    out.push(0);
+    out
+}
+
+/// Plain text (what you had copied, put back as it was).
 pub fn set_text(text: &str) -> bool {
+    set_clipboard(text, None, false)
+}
+
+/// Text, an optional HTML version for rich-text apps (lists, bold), and with `private` the marks password
+/// managers use: Windows clipboard history (Win+V) and cloud clipboard skip it, and clipboard-monitoring apps
+/// are asked to ignore it. Dictation only passes through the clipboard to be pasted.
+pub fn set_clipboard(text: &str, html: Option<&str>, private: bool) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     if !open_clipboard() {
         return false;
     }
     unsafe {
         EmptyClipboard();
-        let bytes = wide.len() * 2;
-        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        let ok = !mem.is_null() && {
-            let p = GlobalLock(mem) as *mut u16;
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-            GlobalUnlock(mem);
-            !SetClipboardData(CF_UNICODETEXT, mem as HANDLE).is_null()
-        };
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let ok = put(CF_UNICODETEXT, bytes);
+        if let Some(h) = html {
+            put(format_id("HTML Format"), &cf_html(h));
+        }
+        if private {
+            put(format_id("ExcludeClipboardContentFromMonitorProcessing"), &[0; 4]);
+            put(format_id("CanIncludeInClipboardHistory"), &[0; 4]); // DWORD 0: not in Win+V history
+            put(format_id("CanUploadToCloudClipboard"), &[0; 4]); // DWORD 0: not synced to other devices
+        }
         CloseClipboard();
         ok
     }
@@ -175,7 +221,7 @@ pub enum Pasted {
 }
 
 /// Returns where the text went and when Ctrl+V was sent (None if it wasn't).
-pub fn paste_into(target: HWND, focus: HWND, text: &str) -> (Pasted, Option<std::time::Instant>) {
+pub fn paste_into(target: HWND, focus: HWND, text: &str, html: Option<&str>) -> (Pasted, Option<std::time::Instant>) {
     if text.is_empty() {
         return (Pasted::Here, None);
     }
@@ -184,13 +230,13 @@ pub fn paste_into(target: HWND, focus: HWND, text: &str) -> (Pasted, Option<std:
     let now = unsafe { GetForegroundWindow() };
     if !target.is_null() && now != target {
         if !activate(target, focus) {
-            set_text(text);
+            set_clipboard(text.trim(), html, true);
             return (Pasted::WindowGone, None);
         }
         back = now;
     }
     let old = get_text();
-    if !set_text(text) {
+    if !set_clipboard(text, html, true) {
         eprintln!("clipboard busy; text not pasted");
         return (Pasted::Here, None);
     }

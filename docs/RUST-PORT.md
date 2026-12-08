@@ -71,8 +71,12 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    off by default in Python and unused)
 4. ~~Paste guard + scratchpad~~ (done: "Paste back where I started talking" toggle; scratchpad window (Ctrl+Win+Alt,
    tray, or when the start window has closed; Copy all / Clear / On top); missed key-ups cleared like 1.0.8's fix)
-5. **Text pipeline**: local cleanup, numbers, spoken punctuation, voice formatting (lists, bold), HTML + Markdown clipboard
-6. **Personal lists**: words.txt (initial prompt), fixes.txt, Fix a word dialog
+5. ~~Text pipeline~~ (done: rust/src/text.rs is a line-by-line port of talktome.py's local cleanup, fix_numbers,
+   spoken punctuation, voice formatting and Markdown-to-HTML; `cargo test` checks it against the same 135 cases
+   as the Mac app's golden.json (135/135). Clipboard gets plain text + HTML. Tray > Voice commands toggles them.)
+6. ~~Personal lists~~ (done: words.txt as Whisper's hint, fixes.txt applied after cleanup, both re-read when
+   edited; Fix a word dialog (select a word in the last dictation, type the fix, optionally add to the word list);
+   Tray > My words; Tray > Paused.)
 7. **Long takes**: streaming commits past 20 s, live preview (off by default)
 8. **Privacy defaults**: no stored text by default, capped log
 9. **Updates + installer**: ask-before-update for new installs, checksums, signed exe, config migration from the Python app

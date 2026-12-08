@@ -29,12 +29,8 @@ pub enum Event {
     Toggle,
     /// Tray menu: pick Fast (true) or Accurate (false).
     SetFast(bool),
-    /// Tray menu: Full accurate on/off.
-    ToggleFullAccurate,
-    /// Tray menu: double-tap for hands-free on/off.
-    SetDoubleTap(bool),
-    /// Tray menu: paste back where talking started on/off.
-    SetSameWindow(bool),
+    /// Tray menu: flip a setting on or off.
+    Flip(crate::ui::Setting),
     /// Alt with Ctrl+Win: this take goes to the scratchpad.
     ToScratch,
 }
@@ -88,6 +84,8 @@ struct Keys {
     win_at: u32,
     shift_at: u32,
     alt_at: u32,
+    /// Tray > Paused: the talk keys do nothing.
+    paused: bool,
     /// Settings, copied in at start (the hook can't wait on locks).
     double_tap: bool,
 }
@@ -110,6 +108,7 @@ static mut KEYS: Keys = Keys {
     win_at: 0,
     shift_at: 0,
     alt_at: 0,
+    paused: false,
     double_tap: true,
 };
 
@@ -232,6 +231,9 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
         }
     }
     let combo = keys.ctrl && keys.win;
+    if keys.paused && keys.mode == Mode::Idle {
+        return false;
+    }
     if keys.wait_release {
         if combo {
             return false;
@@ -371,6 +373,11 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
+/// Tray > Paused. Call on the hook's thread (the tray's thread).
+pub fn set_paused(on: bool) {
+    unsafe { (*std::ptr::addr_of_mut!(KEYS)).paused = on };
+}
+
 /// Tray menu: turn double-tap hands-free on or off. Call on the hook's thread (the tray's thread).
 pub fn set_double_tap(on: bool) {
     unsafe { (*std::ptr::addr_of_mut!(KEYS)).double_tap = on };
@@ -386,6 +393,9 @@ pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
         assert!(!h.is_null(), "couldn't install keyboard hook");
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if crate::fixword::dialog_message(&msg) {
+                continue; // Tab / Enter / Esc in the Fix a word dialog
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

@@ -9,7 +9,10 @@ mod bench;
 mod config;
 mod log;
 mod stt;
+mod text;
 
+#[cfg(windows)]
+mod fixword;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
@@ -70,6 +73,16 @@ fn main() {
         };
         // Accurate is optional: without its file, everything goes through Fast.
         let mut accurate = if cfg.accurate_model.exists() { load(&cfg, &cfg.accurate_model) } else { None };
+        // words.txt / fixes.txt next to the settings file (re-read when they change; a stat call per take).
+        let lists = text::LISTS.get_or_init(|| text::PersonalLists::new(&config::app_dir(), cfg.max_hint_chars));
+        let text_options = |cfg: &config::Config| text::TextOptions {
+            remove_fillers: cfg.remove_fillers,
+            fix_numbers: cfg.fix_numbers,
+            voice_punctuation: cfg.voice_punctuation,
+            voice_formatting: cfg.voice_formatting,
+            auto_numbered_lists: cfg.auto_numbered_lists,
+            rich_paste: cfg.rich_paste,
+        };
         let mic = match audio::Recorder::open(cfg.preroll_ms) {
             Ok(m) => m,
             Err(e) => {
@@ -99,14 +112,28 @@ fn main() {
         // Tray checkmarks + hover text follow the current mode.
         let publish = move |cfg: &config::Config| {
             let fast = fast_now(cfg);
-            *ui::STATUS.lock().unwrap() = ui::Status {
+            let mut status = ui::STATUS.lock().unwrap();
+            *status = ui::Status {
                 fast,
                 full_accurate: cfg.full_accurate,
                 has_accurate,
                 double_tap: cfg.double_tap_handsfree,
                 same_window: cfg.paste_only_same_window,
+                voice_formatting: cfg.voice_formatting,
+                voice_punctuation: cfg.voice_punctuation,
+                auto_lists: cfg.auto_numbered_lists,
+                // Paused lives on the hook thread; keep whatever it last set.
+                paused: status.paused,
             };
-            ui::set_tray_tip(if fast { "Talk To Me \u{2014} Fast" } else { "Talk To Me \u{2014} Accurate" });
+            let paused = status.paused;
+            drop(status);
+            ui::set_tray_tip(if paused {
+                "Talk To Me \u{2014} paused"
+            } else if fast {
+                "Talk To Me \u{2014} Fast"
+            } else {
+                "Talk To Me \u{2014} Accurate"
+            });
         };
         publish(&cfg);
         // "Listening" (or the hands-free hint), plus whole seconds held when the timer is on.
@@ -222,8 +249,17 @@ fn main() {
                     switch(&mut cfg, to_fast);
                 }
                 hotkey::Event::SetFast(fast) => switch(&mut cfg, fast),
-                hotkey::Event::SetSameWindow(on) => {
-                    cfg.paste_only_same_window = on;
+                hotkey::Event::Flip(setting) => {
+                    use ui::Setting::*;
+                    let flag = match setting {
+                        FullAccurate => &mut cfg.full_accurate,
+                        DoubleTap => &mut cfg.double_tap_handsfree,
+                        SameWindow => &mut cfg.paste_only_same_window,
+                        VoiceFormatting => &mut cfg.voice_formatting,
+                        VoicePunctuation => &mut cfg.voice_punctuation,
+                        AutoLists => &mut cfg.auto_numbered_lists,
+                    };
+                    *flag = !*flag;
                     config::save(&cfg);
                     publish(&cfg);
                 }
@@ -232,16 +268,6 @@ fn main() {
                         to_scratch = true;
                         ui::show(&listening_label(&cfg, None, hands_free, true), ui::GREEN);
                     }
-                }
-                hotkey::Event::SetDoubleTap(on) => {
-                    cfg.double_tap_handsfree = on;
-                    config::save(&cfg);
-                    publish(&cfg);
-                }
-                hotkey::Event::ToggleFullAccurate => {
-                    cfg.full_accurate = !cfg.full_accurate;
-                    config::save(&cfg);
-                    publish(&cfg);
                 }
                 hotkey::Event::Stop | hotkey::Event::StopHandsFree => {
                     let released = Instant::now();
@@ -282,6 +308,10 @@ fn main() {
                         ui::hide(); // accidental tap
                         continue;
                     }
+                    if audio.iter().fold(0f32, |m, x| m.max(x.abs())) < 0.002 {
+                        ui::hide(); // muted mic or dead silence (quiet speech still peaks far above this)
+                        continue;
+                    }
                     ui::show("\u{25CF}  Transcribing", ui::BLUE);
                     let t = Instant::now();
                     let use_accurate = pick_accurate(&cfg, has_accurate, audio.len());
@@ -289,10 +319,19 @@ fn main() {
                         (true, Some(a)) => a,
                         _ => &mut fast,
                     };
+                    lists.refresh(); // picks up edits to words.txt / fixes.txt (two stat calls)
+                    let hint = lists.hint();
+                    engine.set_hint(&hint);
                     let result = engine.transcribe(&audio);
                     ui::hide();
+                    let secs = audio.len() as f32 / audio::WHISPER_RATE as f32;
                     match result {
-                        Ok(text) if !stt::is_junk(&text, audio.len()) => {
+                        Ok(raw) if !text::is_junk(&raw, secs, &hint) => {
+                            let (mut text, html) = text::process(&raw, &text_options(&cfg), |t| lists.fix(t));
+                            if text.is_empty() {
+                                continue;
+                            }
+                            *fixword::LAST_TEXT.lock().unwrap() = text.clone();
                             eprintln!(
                                 "{:.1} s audio -> {:.2} s ({})",
                                 audio.len() as f32 / audio::WHISPER_RATE as f32,
@@ -301,12 +340,15 @@ fn main() {
                             );
                             let stt_s = t.elapsed().as_secs_f32();
                             let (went, sent) = if to_scratch {
-                                paste::set_text(text.trim());
+                                paste::set_clipboard(text.trim_matches(['\n', ' ']), html.as_deref(), true);
                                 scratch::append(&text);
                                 (paste::Pasted::Here, Some(Instant::now()))
                             } else {
+                                if cfg.add_trailing_space && !text.ends_with(['\n', ' ']) {
+                                    text.push(' ');
+                                }
                                 let back_to = if cfg.paste_only_same_window { target } else { 0 };
-                                paste::paste_into(back_to as _, target_focus as _, &text)
+                                paste::paste_into(back_to as _, target_focus as _, &text, html.as_deref())
                             };
                             if let paste::Pasted::WindowGone = went {
                                 scratch::append(&text);

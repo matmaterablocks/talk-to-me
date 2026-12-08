@@ -44,6 +44,19 @@ pub struct Config {
     /// The text goes into the window you started talking in, even if you've clicked into another one since:
     /// it switches back, pastes, and returns you. If that window has closed, the text goes to the scratchpad.
     pub paste_only_same_window: bool,
+    /// Text rules (same as the Python app): drop um/uh, 9.30 -> 9:30 and spoken O -> 0 in numbers,
+    /// say "comma" / "period" / "open paren", say "bullet list" / "numbered list" / "bold ... end bold",
+    /// first/second/third makes a numbered list, lists and bold also go on the clipboard as HTML.
+    pub remove_fillers: bool,
+    pub fix_numbers: bool,
+    pub voice_punctuation: bool,
+    pub voice_formatting: bool,
+    pub auto_numbered_lists: bool,
+    pub rich_paste: bool,
+    /// A space after each dictation, so the next one doesn't run into it.
+    pub add_trailing_space: bool,
+    /// How much of words.txt goes to Whisper as hints.
+    pub max_hint_chars: usize,
     /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
@@ -73,6 +86,14 @@ impl Default for Config {
             double_tap_handsfree: true,
             tap_limit_minutes: 5.0,
             paste_only_same_window: true,
+            remove_fillers: true,
+            fix_numbers: true,
+            voice_punctuation: true,
+            voice_formatting: true,
+            auto_numbered_lists: true,
+            rich_paste: true,
+            add_trailing_space: true,
+            max_hint_chars: 500,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

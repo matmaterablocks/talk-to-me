@@ -46,7 +46,7 @@ fn get_text() -> Option<String> {
     out
 }
 
-fn set_text(text: &str) -> bool {
+pub fn set_text(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     if !open_clipboard() {
         return false;

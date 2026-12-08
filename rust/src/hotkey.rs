@@ -33,6 +33,10 @@ pub enum Event {
     ToggleFullAccurate,
     /// Tray menu: double-tap for hands-free on/off.
     SetDoubleTap(bool),
+    /// Tray menu: paste back where talking started on/off.
+    SetSameWindow(bool),
+    /// Alt with Ctrl+Win: this take goes to the scratchpad.
+    ToScratch,
 }
 
 static TX: OnceLock<Sender<Event>> = OnceLock::new();
@@ -77,6 +81,13 @@ struct Keys {
     wait_release: bool,
     /// Win has been part of a take since it went down.
     win_used: bool,
+    /// This take goes to the scratchpad (Alt joined Ctrl+Win).
+    scratch: bool,
+    /// When each modifier went down (event time, ms): only keys held a while are checked for a missed key-up.
+    ctrl_at: u32,
+    win_at: u32,
+    shift_at: u32,
+    alt_at: u32,
     /// Settings, copied in at start (the hook can't wait on locks).
     double_tap: bool,
 }
@@ -94,6 +105,11 @@ static mut KEYS: Keys = Keys {
     combo_released: false,
     wait_release: false,
     win_used: false,
+    scratch: false,
+    ctrl_at: 0,
+    win_at: 0,
+    shift_at: 0,
+    alt_at: 0,
     double_tap: true,
 };
 
@@ -155,6 +171,32 @@ unsafe fn end_hands_free(keys: &mut Keys, ev: Event) {
     emit(ev);
 }
 
+/// Is this key physically down? Only trustworthy for keys pressed a while ago: inside the hook,
+/// Windows still reports a key pressed moments ago as up.
+unsafe fn physically_down(vks: &[u16]) -> bool {
+    vks.iter().any(|&vk| GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0)
+}
+
+/// A missed key-up (lock screen, a UAC prompt) can leave a key marked as held, so the next lone Win press
+/// would start a take, or a stale Shift would flip the speed. Clears any key that was pressed over 0.5 s ago
+/// but isn't actually down. Returns whether Ctrl+Win are still both held.
+unsafe fn drop_stale_keys(keys: &mut Keys, now: u32) -> bool {
+    let old = |at: u32| now.wrapping_sub(at) > 500;
+    if keys.ctrl && old(keys.ctrl_at) && !physically_down(&[VK_LCONTROL, VK_RCONTROL]) {
+        keys.ctrl = false;
+    }
+    if keys.win && old(keys.win_at) && !physically_down(&[VK_LWIN, VK_RWIN]) {
+        keys.win = false;
+    }
+    if keys.shift && old(keys.shift_at) && !physically_down(&[VK_LSHIFT, VK_RSHIFT]) {
+        keys.shift = false;
+    }
+    if keys.alt && old(keys.alt_at) && !physically_down(&[VK_LMENU, VK_RMENU]) {
+        keys.alt = false;
+    }
+    keys.ctrl && keys.win
+}
+
 /// Returns true to keep the key from the app you're in.
 /// `time` is the event's own timestamp in ms (same clock as GetTickCount).
 unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
@@ -180,6 +222,15 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
         _ => false,
     };
     let repeat = down && was_down;
+    if down && !was_down {
+        match vk {
+            VK_LCONTROL | VK_RCONTROL | VK_CONTROL => keys.ctrl_at = time,
+            VK_LSHIFT | VK_RSHIFT | VK_SHIFT => keys.shift_at = time,
+            VK_LMENU | VK_RMENU | VK_MENU => keys.alt_at = time,
+            VK_LWIN | VK_RWIN => keys.win_at = time,
+            _ => {}
+        }
+    }
     let combo = keys.ctrl && keys.win;
     if keys.wait_release {
         if combo {
@@ -189,13 +240,23 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
     }
     match keys.mode {
         Mode::Idle => {
-            if combo {
+            if combo && !repeat && drop_stale_keys(keys, time) {
                 keys.mode = Mode::Held;
+                keys.scratch = false;
                 keys.win_used = true;
                 keys.toggled = false;
                 keys.started = time;
                 let target = GetForegroundWindow();
                 emit(Event::Start { target: target as usize, focus: crate::paste::focus_of(target) as usize });
+                // Shift or Alt already down when the talk keys went down count too.
+                if keys.shift {
+                    keys.toggled = true;
+                    emit(Event::Toggle);
+                } else if keys.alt {
+                    keys.scratch = true;
+                    send_mask();
+                    emit(Event::ToScratch);
+                }
             }
         }
         Mode::Held => {
@@ -226,6 +287,10 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
             } else if keys.shift && !keys.toggled {
                 keys.toggled = true; // once per press
                 emit(Event::Toggle);
+            } else if keys.alt && !keys.scratch && !keys.toggled {
+                keys.scratch = true;
+                send_mask(); // keep Alt from opening the focused app's menu bar
+                emit(Event::ToScratch);
             }
         }
         Mode::Armed => {

@@ -15,6 +15,8 @@ mod hotkey;
 #[cfg(windows)]
 mod paste;
 #[cfg(windows)]
+mod scratch;
+#[cfg(windows)]
 mod ui;
 
 /// Which model a take goes through: Fast, or Accurate except for short phrases (unless Full accurate).
@@ -86,6 +88,8 @@ fn main() {
         let mut held_since: Option<Instant> = None;
         let mut shown_secs = 0u64;
         let mut hands_free = false;
+        let mut to_scratch = false; // Ctrl+Win+Alt: this take goes to the scratchpad
+        let pill_color = |scratch: bool| if scratch { ui::GREEN } else { ui::CORAL };
         // Mouse buttons are polled while hands-free (a few microseconds; no mouse hook needed).
         let mut buttons = [false; 3];
         let limit = Duration::from_secs_f32(cfg.tap_limit_minutes.max(0.5) * 60.0);
@@ -100,14 +104,26 @@ fn main() {
                 full_accurate: cfg.full_accurate,
                 has_accurate,
                 double_tap: cfg.double_tap_handsfree,
+                same_window: cfg.paste_only_same_window,
             };
             ui::set_tray_tip(if fast { "Talk To Me \u{2014} Fast" } else { "Talk To Me \u{2014} Accurate" });
         };
         publish(&cfg);
         // "Listening" (or the hands-free hint), plus whole seconds held when the timer is on.
-        let listening_label = move |cfg: &config::Config, secs: Option<u64>, hands_free: bool| {
-            let icon = if fast_now(cfg) { "\u{26A1}" } else { "\u{25CF}" };
-            let what = if hands_free { "Hands-free \u{2014} any key or click stops" } else { "Listening" };
+        let listening_label = move |cfg: &config::Config, secs: Option<u64>, hands_free: bool, to_scratch: bool| {
+            let icon = if to_scratch {
+                "\u{270E}"
+            } else if fast_now(cfg) {
+                "\u{26A1}"
+            } else {
+                "\u{25CF}"
+            };
+            let what = match (hands_free, to_scratch) {
+                (true, true) => "Hands-free \u{2192} scratchpad",
+                (true, false) => "Hands-free \u{2014} any key or click stops",
+                (false, true) => "Listening \u{2192} scratchpad",
+                (false, false) => "Listening",
+            };
             match secs {
                 Some(s) => format!("{icon}  {what}  {s} s"),
                 None => format!("{icon}  {what}"),
@@ -146,7 +162,10 @@ fn main() {
                                 }
                             } else if cfg.show_timer && secs != shown_secs {
                                 shown_secs = secs;
-                                ui::show(&listening_label(&cfg, Some(secs), hands_free), ui::CORAL);
+                                ui::show(
+                                    &listening_label(&cfg, Some(secs), hands_free, to_scratch),
+                                    pill_color(to_scratch),
+                                );
                             }
                             if keep_awake {
                                 let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
@@ -174,14 +193,18 @@ fn main() {
                     mic.start();
                     held_since = Some(Instant::now());
                     shown_secs = 0;
-                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0), false), ui::CORAL);
+                    to_scratch = false;
+                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0), false, false), ui::CORAL);
                 }
                 hotkey::Event::HandsFree => {
                     if held_since.is_some() && !cancelled {
                         hands_free = true;
                         new_click(&mut buttons); // only clicks from now on count
                         let secs = held_since.map(|t| t.elapsed().as_secs());
-                        ui::show(&listening_label(&cfg, secs.filter(|_| cfg.show_timer), true), ui::CORAL);
+                        ui::show(
+                            &listening_label(&cfg, secs.filter(|_| cfg.show_timer), true, to_scratch),
+                            pill_color(to_scratch),
+                        );
                     }
                 }
                 hotkey::Event::Cancel => {
@@ -199,6 +222,17 @@ fn main() {
                     switch(&mut cfg, to_fast);
                 }
                 hotkey::Event::SetFast(fast) => switch(&mut cfg, fast),
+                hotkey::Event::SetSameWindow(on) => {
+                    cfg.paste_only_same_window = on;
+                    config::save(&cfg);
+                    publish(&cfg);
+                }
+                hotkey::Event::ToScratch => {
+                    if held_since.is_some() && !cancelled && !to_scratch {
+                        to_scratch = true;
+                        ui::show(&listening_label(&cfg, None, hands_free, true), ui::GREEN);
+                    }
+                }
                 hotkey::Event::SetDoubleTap(on) => {
                     cfg.double_tap_handsfree = on;
                     config::save(&cfg);
@@ -266,12 +300,19 @@ fn main() {
                                 if use_accurate { "accurate" } else { "fast" }
                             );
                             let stt_s = t.elapsed().as_secs_f32();
-                            let (went, sent) = paste::paste_into(target as _, target_focus as _, &text);
+                            let (went, sent) = if to_scratch {
+                                paste::set_text(text.trim());
+                                scratch::append(&text);
+                                (paste::Pasted::Here, Some(Instant::now()))
+                            } else {
+                                let back_to = if cfg.paste_only_same_window { target } else { 0 };
+                                paste::paste_into(back_to as _, target_focus as _, &text)
+                            };
                             if let paste::Pasted::WindowGone = went {
-                                // (Scratchpad comes with the next port step.)
+                                scratch::append(&text);
                                 ui::flash(
-                                    "\u{25CF}  That window closed \u{2014} text is on the clipboard",
-                                    ui::AMBER,
+                                    "\u{270E}  That window closed \u{2014} text is in the scratchpad",
+                                    ui::GREEN,
                                     3000,
                                 );
                             }

@@ -41,6 +41,9 @@ pub struct Config {
     pub double_tap_handsfree: bool,
     /// A hands-free take stops by itself after this long and is transcribed (the pill counts down the last 30 s).
     pub tap_limit_minutes: f32,
+    /// The text goes into the window you started talking in, even if you've clicked into another one since:
+    /// it switches back, pastes, and returns you. If that window has closed, the text goes to the scratchpad.
+    pub paste_only_same_window: bool,
     /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
@@ -69,6 +72,7 @@ impl Default for Config {
             show_timer: false,
             double_tap_handsfree: true,
             tap_limit_minutes: 5.0,
+            paste_only_same_window: true,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

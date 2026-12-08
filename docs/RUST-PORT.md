@@ -69,7 +69,8 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    the talk keys stop it; Esc cancels; shortcuts keep listening; 5-min limit with a 30 s countdown; text goes back to
    the window and text box you started in, then you're returned to where you were. Tap-to-toggle not ported:
    off by default in Python and unused)
-4. **Paste guard** + scratchpad when the start window is gone; stuck-key checks
+4. ~~Paste guard + scratchpad~~ (done: "Paste back where I started talking" toggle; scratchpad window (Ctrl+Win+Alt,
+   tray, or when the start window has closed; Copy all / Clear / On top); missed key-ups cleared like 1.0.8's fix)
 5. **Text pipeline**: local cleanup, numbers, spoken punctuation, voice formatting (lists, bold), HTML + Markdown clipboard
 6. **Personal lists**: words.txt (initial prompt), fixes.txt, Fix a word dialog
 7. **Long takes**: streaming commits past 20 s, live preview (off by default)

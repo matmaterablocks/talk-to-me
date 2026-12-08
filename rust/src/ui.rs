@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const CORAL: u32 = 0xff6a3d;
 pub const BLUE: u32 = 0x3b82f6;
 pub const AMBER: u32 = 0xf5a524;
+pub const GREEN: u32 = 0x22c55e;
 
 const WM_PILL: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -38,9 +39,10 @@ pub struct Status {
     pub full_accurate: bool,
     pub has_accurate: bool,
     pub double_tap: bool,
+    pub same_window: bool,
 }
 pub static STATUS: Mutex<Status> =
-    Mutex::new(Status { fast: false, full_accurate: false, has_accurate: false, double_tap: true });
+    Mutex::new(Status { fast: false, full_accurate: false, has_accurate: false, double_tap: true, same_window: true });
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -161,14 +163,16 @@ const CMD_FAST: usize = 2;
 const CMD_FULL: usize = 3;
 const CMD_SETTINGS: usize = 4;
 const CMD_DOUBLE_TAP: usize = 5;
+const CMD_SCRATCH: usize = 6;
+const CMD_SAME_WINDOW: usize = 7;
 const CMD_QUIT: usize = 9;
 
 unsafe fn tray_menu(hwnd: HWND) {
     let s = STATUS
         .lock()
-        .map(|s| (s.fast, s.full_accurate, s.has_accurate, s.double_tap))
-        .unwrap_or((false, false, false, true));
-    let (fast, full, has_acc, double_tap) = s;
+        .map(|s| (s.fast, s.full_accurate, s.has_accurate, s.double_tap, s.same_window))
+        .unwrap_or((false, false, false, true, true));
+    let (fast, full, has_acc, double_tap, same_window) = s;
     // Same layout as the Python app: everyday items on top, tuning knobs under More settings.
     let m = CreatePopupMenu();
     let speed = CreatePopupMenu();
@@ -195,9 +199,11 @@ unsafe fn tray_menu(hwnd: HWND) {
     item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !fast, has_acc);
     item(speed, CMD_FAST, "Fast", fast, true);
     submenu("Speed (Ctrl+Win+Shift)", speed);
+    item(m, CMD_SCRATCH, "Scratchpad (hold Ctrl+Win+Alt)", false, true);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
     item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", full, has_acc);
     item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", double_tap, true);
+    item(more, CMD_SAME_WINDOW, "Paste back where I started talking", same_window, true);
     item(more, CMD_SETTINGS, "Open settings file", false, true);
     submenu("More settings", more);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
@@ -215,6 +221,8 @@ unsafe fn tray_menu(hwnd: HWND) {
             crate::hotkey::set_double_tap(!double_tap); // this is the hook's own thread
             emit(Event::SetDoubleTap(!double_tap));
         }
+        CMD_SCRATCH => crate::scratch::show(),
+        CMD_SAME_WINDOW => emit(Event::SetSameWindow(!same_window)),
         CMD_SETTINGS => {
             let path = wide(&crate::config::app_dir().join("config.json").to_string_lossy());
             let open = wide("open");
@@ -340,5 +348,6 @@ pub fn init() {
             *d = c;
         }
         Shell_NotifyIconW(NIM_ADD, &nid);
+        crate::scratch::init(inst);
     }
 }

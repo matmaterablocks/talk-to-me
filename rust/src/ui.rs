@@ -15,6 +15,7 @@ pub const CORAL: u32 = 0xff6a3d;
 pub const BLUE: u32 = 0x3b82f6;
 pub const AMBER: u32 = 0xf5a524;
 pub const GREEN: u32 = 0x22c55e;
+pub const WHITE: u32 = 0xffffff;
 
 const WM_PILL: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -41,6 +42,7 @@ pub struct Status {
     pub has_accurate: bool,
     pub double_tap: bool,
     pub same_window: bool,
+    pub live_preview: bool,
     pub voice_formatting: bool,
     pub voice_punctuation: bool,
     pub auto_lists: bool,
@@ -52,6 +54,7 @@ pub static STATUS: Mutex<Status> = Mutex::new(Status {
     has_accurate: false,
     double_tap: true,
     same_window: true,
+    live_preview: true,
     voice_formatting: true,
     voice_punctuation: true,
     auto_lists: true,
@@ -64,6 +67,7 @@ pub enum Setting {
     FullAccurate,
     DoubleTap,
     SameWindow,
+    LivePreview,
     VoiceFormatting,
     VoicePunctuation,
     AutoLists,
@@ -198,6 +202,7 @@ const CMD_FIX_WORD: usize = 13;
 const CMD_EDIT_WORDS: usize = 14;
 const CMD_EDIT_FIXES: usize = 15;
 const CMD_PAUSED: usize = 16;
+const CMD_LIVE_PREVIEW: usize = 18;
 const CMD_LOG: usize = 17;
 
 /// What you can say (same list as the Python app's tray).
@@ -228,6 +233,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         has_accurate: false,
         double_tap: true,
         same_window: true,
+        live_preview: true,
         voice_formatting: true,
         voice_punctuation: true,
         auto_lists: true,
@@ -284,6 +290,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", st.full_accurate, st.has_accurate);
     item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", st.double_tap, true);
     item(more, CMD_SAME_WINDOW, "Paste back where I started talking", st.same_window, true);
+    item(more, CMD_LIVE_PREVIEW, "Show words as I talk (takes over 20 s)", st.live_preview, true);
     separator(more);
     item(more, CMD_SETTINGS, "Edit settings file (restart to apply)", false, true);
     item(more, CMD_LOG, "Open log", false, true);
@@ -305,6 +312,7 @@ unsafe fn tray_menu(hwnd: HWND) {
             emit(Event::Flip(Setting::DoubleTap));
         }
         CMD_SAME_WINDOW => emit(Event::Flip(Setting::SameWindow)),
+        CMD_LIVE_PREVIEW => emit(Event::Flip(Setting::LivePreview)),
         CMD_FORMATTING => emit(Event::Flip(Setting::VoiceFormatting)),
         CMD_PUNCTUATION => emit(Event::Flip(Setting::VoicePunctuation)),
         CMD_AUTO_LISTS => emit(Event::Flip(Setting::AutoLists)),

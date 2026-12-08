@@ -136,6 +136,16 @@ impl Recorder {
         find_cut(&s.take[start.min(s.take.len())..], self.rate).map(|cut| start + cut)
     }
 
+    /// The last `max_secs` of the take, not earlier than `from`, as 16 kHz mono (live preview).
+    pub fn recent(&self, from: usize, max_secs: f32) -> Vec<f32> {
+        let part: Vec<f32> = {
+            let s = self.shared.lock().unwrap();
+            let start = s.take.len().saturating_sub((max_secs * self.rate as f32) as usize).max(from);
+            s.take[start.min(s.take.len())..].to_vec()
+        };
+        resample(&part, self.rate, WHISPER_RATE)
+    }
+
     /// Audio between two positions from `next_cut`, as 16 kHz mono.
     pub fn segment(&self, from: usize, to: usize) -> Vec<f32> {
         let part: Vec<f32> = {

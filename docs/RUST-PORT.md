@@ -90,7 +90,9 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    Tray > My words; Tray > Paused.)
 7. ~~Long takes~~ (done: once 20 s are waiting, the audio up to the next pause (forced at 27 s) is transcribed
    while you keep talking, with the earlier parts as context, so only the last part is left at release.
-   The Python app's live preview (off by default there) is not ported.)
+   Live preview: past 20 s (`live_preview_after_seconds`), the pill shows the last words heard, from a Fast pass
+   about once a second; tray > More settings toggles it. A pass in flight at release can add ~0.1-0.3 s, long
+   takes only.)
 8. ~~Privacy defaults~~ (done by design: the Rust app stores no audio and no text. talktome-rs.log has timings,
    start-up and error lines only, capped at ~1 MB. Dictations go on the clipboard marked private (kept out of
    clipboard history and cloud sync), and your previous clipboard text is put back. Voice training stays in

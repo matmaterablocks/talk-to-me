@@ -22,6 +22,21 @@ mod scratch;
 #[cfg(windows)]
 mod ui;
 
+/// The end of `text`, at most `max` characters, starting at a word ("…" in front when cut).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn last_words(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(n - max).collect();
+    let tail = match tail.split_once(' ') {
+        Some((_, rest)) if !rest.is_empty() => rest.to_string(),
+        _ => tail,
+    };
+    format!("\u{2026}{tail}")
+}
+
 /// Loudest sample (0 = silence, 1 = full scale).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn peak(audio: &[f32]) -> f32 {
@@ -126,6 +141,7 @@ fn main() {
                 has_accurate,
                 double_tap: cfg.double_tap_handsfree,
                 same_window: cfg.paste_only_same_window,
+                live_preview: cfg.live_preview,
                 voice_formatting: cfg.voice_formatting,
                 voice_punctuation: cfg.voice_punctuation,
                 auto_lists: cfg.auto_numbered_lists,
@@ -167,6 +183,9 @@ fn main() {
         let mut parts: Vec<String> = Vec::new();
         let mut committed = 0usize;
         let mut last_cut_check = Instant::now();
+        // Live preview (long takes): the last words heard so far, and when the last preview pass ran.
+        let mut preview: Option<String> = None;
+        let mut last_preview = Instant::now();
         let mut target = 0usize;
         let mut target_focus = 0usize;
         let mut cancelled = false;
@@ -193,23 +212,24 @@ fn main() {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             let secs = since.elapsed().as_secs();
                             let left = limit.saturating_sub(since.elapsed()).as_secs();
-                            if hands_free && left < 30 {
+                            let counting_down = hands_free && left < 30;
+                            if counting_down {
                                 if left + 1 != shown_secs {
                                     shown_secs = left + 1;
                                     ui::show(&format!("\u{25CF}  Stops in {} s", left + 1), ui::AMBER);
                                 }
                             } else if cfg.show_timer && secs != shown_secs {
                                 shown_secs = secs;
-                                ui::show(
-                                    &listening_label(&cfg, Some(secs), hands_free, to_scratch),
-                                    pill_color(to_scratch),
-                                );
+                                match &preview {
+                                    Some(words) => ui::show(&format!("{words}  {secs} s"), ui::WHITE),
+                                    None => ui::show(
+                                        &listening_label(&cfg, Some(secs), hands_free, to_scratch),
+                                        pill_color(to_scratch),
+                                    ),
+                                }
                             }
                             let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
-                            let engine = match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
-                                (true, Some(a)) => a,
-                                _ => &mut fast,
-                            };
+                            let use_accurate = pick_accurate(&cfg, has_accurate, samples);
                             // A long take: once 20 s are waiting, transcribe up to the next pause now, so
                             // only the last part is left when you let go (each pass costs about the same).
                             let cut = if !cancelled && last_cut_check.elapsed() >= Duration::from_millis(250) {
@@ -218,7 +238,15 @@ fn main() {
                             } else {
                                 None
                             };
+                            let preview_due = cfg.live_preview
+                                && !cancelled
+                                && since.elapsed().as_secs_f32() >= cfg.live_preview_after_seconds
+                                && last_preview.elapsed() >= Duration::from_millis(1000);
                             if let Some(cut) = cut {
+                                let engine = match (use_accurate, accurate.as_mut()) {
+                                    (true, Some(a)) => a,
+                                    _ => &mut fast,
+                                };
                                 let chunk = mic.segment(committed, cut);
                                 committed = cut;
                                 if peak(&chunk) >= 0.01 {
@@ -235,8 +263,38 @@ fn main() {
                                         t.elapsed().as_secs_f32()
                                     );
                                 }
+                            } else if preview_due {
+                                // Live preview: a quick Fast pass on what hasn't been sent yet (at most the
+                                // last 15 s), shown after the parts already done. Rough; never pasted.
+                                last_preview = Instant::now();
+                                let tail = mic.recent(committed, 15.0);
+                                if tail.len() >= audio::WHISPER_RATE as usize / 2 && peak(&tail) >= 0.01 {
+                                    fast.set_prompt("", &parts.join(" "));
+                                    if let Ok(heard) = fast.transcribe(&tail) {
+                                        let all = format!("{} {heard}", parts.join(" "));
+                                        let words = last_words(all.trim(), 48);
+                                        if !words.is_empty() && !counting_down {
+                                            let icon = if to_scratch {
+                                                "\u{270E}"
+                                            } else if fast_now(&cfg) {
+                                                "\u{26A1}"
+                                            } else {
+                                                "\u{25CF}"
+                                            };
+                                            let words = format!("{icon}  {words}");
+                                            match cfg.show_timer {
+                                                true => ui::show(&format!("{words}  {secs} s"), ui::WHITE),
+                                                false => ui::show(&words, ui::WHITE),
+                                            }
+                                            preview = Some(words);
+                                        }
+                                    }
+                                }
                             } else if keep_awake {
-                                engine.pulse();
+                                match (use_accurate, accurate.as_mut()) {
+                                    (true, Some(a)) => a.pulse(),
+                                    _ => fast.pulse(),
+                                }
                             }
                             continue;
                         }
@@ -257,6 +315,7 @@ fn main() {
                     mic.start();
                     parts.clear();
                     committed = 0;
+                    preview = None;
                     held_since = Some(Instant::now());
                     shown_secs = 0;
                     to_scratch = false;
@@ -294,6 +353,7 @@ fn main() {
                         FullAccurate => &mut cfg.full_accurate,
                         DoubleTap => &mut cfg.double_tap_handsfree,
                         SameWindow => &mut cfg.paste_only_same_window,
+                        LivePreview => &mut cfg.live_preview,
                         VoiceFormatting => &mut cfg.voice_formatting,
                         VoicePunctuation => &mut cfg.voice_punctuation,
                         AutoLists => &mut cfg.auto_numbered_lists,
@@ -437,6 +497,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_shows_last_words() {
+        assert_eq!(last_words("short one", 48), "short one");
+        assert_eq!(last_words("alpha beta gamma delta", 12), "\u{2026}gamma delta");
+    }
+
     #[test]
     fn short_takes_go_fast_in_accurate() {
         let mut cfg = config::Config::default();

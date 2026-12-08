@@ -55,6 +55,10 @@ pub struct Config {
     pub rich_paste: bool,
     /// A space after each dictation, so the next one doesn't run into it.
     pub add_trailing_space: bool,
+    /// Long takes: once you've talked this long, the pill shows the last words heard (a quick Fast pass about
+    /// once a second), so you can see it's working. Can add ~0.1-0.3 s after you let go, on long takes only.
+    pub live_preview: bool,
+    pub live_preview_after_seconds: f32,
     /// How much of words.txt goes to Whisper as hints.
     pub max_hint_chars: usize,
     /// Which GPU to use when there are several: -1 = the dedicated graphics card if there is one, 0 = first, 1 = second...
@@ -94,6 +98,8 @@ impl Default for Config {
             rich_paste: true,
             add_trailing_space: true,
             max_hint_chars: 500,
+            live_preview: true,
+            live_preview_after_seconds: 20.0,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

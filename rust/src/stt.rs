@@ -185,7 +185,7 @@ impl Transcriber {
 }
 
 /// `hint. <last 200 characters of context>` (either part may be empty).
-#[cfg_attr(not(windows), allow(dead_code))] // used by the Windows app and tests
+#[allow(dead_code)] // unused in builds without whisper
 pub fn prompt_text(hint: &str, context: &str) -> String {
     let context = context.trim();
     if context.is_empty() {

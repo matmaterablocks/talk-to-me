@@ -116,7 +116,7 @@ pub fn load() -> Config {
     let path = app_dir().join("config.json");
     match std::fs::read_to_string(&path) {
         Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
-            eprintln!("config.json unreadable ({e}); using defaults");
+            crate::log::note(&format!("config.json unreadable ({e}); using defaults"));
             Config::default()
         }),
         Err(_) => {

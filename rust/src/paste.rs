@@ -237,7 +237,7 @@ pub fn paste_into(target: HWND, focus: HWND, text: &str, html: Option<&str>) -> 
     }
     let old = get_text();
     if !set_clipboard(text, html, true) {
-        eprintln!("clipboard busy; text not pasted");
+        crate::log::note("clipboard busy; text not pasted");
         return (Pasted::Here, None);
     }
     std::thread::sleep(std::time::Duration::from_millis(20));

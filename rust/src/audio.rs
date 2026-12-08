@@ -53,7 +53,7 @@ impl Recorder {
                 }
             }
         };
-        let err = |e| eprintln!("mic error: {e}");
+        let err = |e| crate::log::note(&format!("mic error: {e}"));
 
         let stream = match format {
             cpal::SampleFormat::F32 => {

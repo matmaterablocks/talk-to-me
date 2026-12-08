@@ -62,13 +62,14 @@ fn main() {
     // Models load here while the tray icon and pill come up on the main thread.
     std::thread::spawn(move || {
         let mut cfg = config::load();
+        log::note(&format!("Talk To Me (Rust) {} starting", env!("CARGO_PKG_VERSION")));
         ui::show("Loading speech model...", ui::AMBER);
         let load = |cfg: &config::Config, path: &std::path::Path| {
             let t = Instant::now();
             let r = stt::Transcriber::load(cfg, path);
             match &r {
-                Ok(_) => eprintln!("loaded {} in {:.2} s", path.display(), t.elapsed().as_secs_f32()),
-                Err(e) => eprintln!("{e}"),
+                Ok(_) => log::note(&format!("loaded {} in {:.2} s", path.display(), t.elapsed().as_secs_f32())),
+                Err(e) => log::note(e),
             }
             r.ok()
         };
@@ -92,7 +93,7 @@ fn main() {
         let mic = match audio::Recorder::open(cfg.preroll_ms) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("{e}");
+                log::note(&format!("mic: {e}"));
                 ui::show("Talk To Me: no microphone found", ui::AMBER);
                 std::thread::sleep(Duration::from_secs(8));
                 std::process::exit(1)
@@ -226,7 +227,7 @@ fn main() {
                                     match engine.transcribe(&chunk) {
                                         Ok(p) if !p.is_empty() => parts.push(p),
                                         Ok(_) => {}
-                                        Err(e) => eprintln!("early pass failed: {e}"),
+                                        Err(e) => log::note(&format!("early pass failed: {e}")),
                                     }
                                     eprintln!(
                                         "early part {:.1} s -> {:.2} s",
@@ -418,7 +419,7 @@ fn main() {
                             );
                         }
                         Ok(_) => {}
-                        Err(e) => eprintln!("transcribe failed: {e}"),
+                        Err(e) => log::note(&format!("transcribe failed: {e}")),
                     }
                 }
             }

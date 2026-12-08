@@ -80,7 +80,10 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
 7. ~~Long takes~~ (done: once 20 s are waiting, the audio up to the next pause (forced at 27 s) is transcribed
    while you keep talking, with the earlier parts as context, so only the last part is left at release.
    The Python app's live preview (off by default there) is not ported.)
-8. **Privacy defaults**: no stored text by default, capped log
+8. ~~Privacy defaults~~ (done by design: the Rust app stores no audio and no text. talktome-rs.log has timings,
+   start-up and error lines only, capped at ~1 MB. Dictations go on the clipboard marked private (kept out of
+   clipboard history and cloud sync), and your previous clipboard text is put back. Voice training stays in
+   the Python app.)
 9. **Updates + installer**: ask-before-update for new installs, checksums, signed exe, config migration from the Python app
 10. **Optional Claude cleanup** (off by default)
 

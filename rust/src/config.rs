@@ -57,7 +57,7 @@ pub struct Config {
     pub add_trailing_space: bool,
     /// How much of words.txt goes to Whisper as hints.
     pub max_hint_chars: usize,
-    /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
+    /// Which GPU to use when there are several: -1 = the dedicated graphics card if there is one, 0 = first, 1 = second...
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
     pub flash_attn: bool,
@@ -79,7 +79,7 @@ impl Default for Config {
             threads: 0,
             use_gpu: true,
             flash_attn: true,
-            gpu_device: 0,
+            gpu_device: -1,
             keep_gpu_awake: true,
             keep_awake_gap_ms: 20,
             show_timer: false,

@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["whisper"]
 # whisper.cpp transcription. Turned off only to type-check the rest without a C/C++ toolchain.
-whisper = ["dep:whisper-rs"]
+whisper = ["dep:whisper-rs", "dep:whisper-rs-sys"]
 # NVIDIA GPU via whisper.cpp's CUDA backend (needs the CUDA toolkit at build time).
 cuda = ["whisper", "whisper-rs/cuda"]
 # Any GPU (NVIDIA, AMD, Intel) through the graphics driver; no extra runtime DLLs.
@@ -21,6 +21,8 @@ vulkan = ["whisper", "whisper-rs/vulkan"]
 
 [dependencies]
 whisper-rs = { version = "0.16", optional = true }
+# Same version whisper-rs uses; only for listing GPUs (pick the dedicated one).
+whisper-rs-sys = { version = "0.15", optional = true }
 cpal = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

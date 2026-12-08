@@ -837,6 +837,7 @@ dependencies = [
  "serde",
  "serde_json",
  "whisper-rs",
+ "whisper-rs-sys",
  "windows-sys",
 ]
 

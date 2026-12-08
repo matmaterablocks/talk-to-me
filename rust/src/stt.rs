@@ -28,7 +28,7 @@ impl Transcriber {
         let gpu = cfg.use_gpu && GPU_BUILD;
         params.use_gpu(gpu);
         params.flash_attn = gpu && cfg.flash_attn;
-        params.gpu_device(cfg.gpu_device);
+        params.gpu_device(if cfg.gpu_device >= 0 { cfg.gpu_device } else { pick_gpu() });
         let ctx = WhisperContext::new_with_params(model, params)
             .map_err(|e| format!("couldn't load model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| e.to_string())?;
@@ -182,6 +182,25 @@ impl Transcriber {
     pub fn pulse(&mut self) {}
 
     pub fn set_prompt(&mut self, _: &str, _: &str) {}
+}
+
+/// gpu_device -1 (auto): the first dedicated graphics card, else the first GPU of any kind. whisper.cpp's own
+/// default is simply the first GPU, which on laptops with both is often the slow built-in one (Vulkan lists
+/// Intel UHD before the NVIDIA card on the test laptop: 0.78 s vs 0.09 s for the same short take).
+#[cfg(feature = "whisper")]
+fn pick_gpu() -> i32 {
+    use whisper_rs_sys as sys;
+    let mut gpus = 0;
+    unsafe {
+        for i in 0..sys::ggml_backend_dev_count() {
+            match sys::ggml_backend_dev_type(sys::ggml_backend_dev_get(i)) {
+                sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU => return gpus,
+                sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU => gpus += 1,
+                _ => {}
+            }
+        }
+    }
+    0
 }
 
 /// `hint. <last 200 characters of context>` (either part may be empty).

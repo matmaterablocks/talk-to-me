@@ -12,6 +12,8 @@ mod stt;
 mod text;
 
 #[cfg(windows)]
+mod crashlog;
+#[cfg(windows)]
 mod fixword;
 #[cfg(windows)]
 mod hotkey;
@@ -71,8 +73,9 @@ fn main() {
     if args.first().map(String::as_str) == Some("--bench") {
         std::process::exit(bench::run(&args[1..]));
     }
+    crashlog::install();
     // One copy at a time: starting it again (the desktop icon) restarts it, like the Python app.
-    if !ui::take_over_from_running_copy() {
+    if std::env::var_os("TTM_NO_MUTEX").is_none() && !ui::take_over_from_running_copy() {
         log::note("another copy didn't quit within 5 s; exiting");
         std::process::exit(1);
     }

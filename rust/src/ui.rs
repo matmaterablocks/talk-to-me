@@ -674,23 +674,28 @@ pub fn init() {
         PILL.store(pill as usize, Ordering::Relaxed);
 
         let panel_class = wide("TalkToMePreview");
+        let no_panel = std::env::var_os("TTM_NO_PANEL").is_some(); // crash hunt (12/8)
         wc.lpfnWndProc = Some(panel_proc);
         wc.lpszClassName = panel_class.as_ptr();
         RegisterClassW(&wc);
-        let panel = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-            panel_class.as_ptr(),
-            title.as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            inst,
-            std::ptr::null(),
-        );
+        let panel = if no_panel {
+            std::ptr::null_mut()
+        } else {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                panel_class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                inst,
+                std::ptr::null(),
+            )
+        };
         SetLayeredWindowAttributes(panel, 0, 240, LWA_ALPHA);
         PANEL.store(panel as usize, Ordering::Relaxed);
         PostMessageW(pill, WM_PILL, 0, 0); // anything shown before the window existed

@@ -100,19 +100,25 @@ pub fn run(args: &[String]) -> i32 {
         }
         stt.trim = true;
         if idle {
-            for gap in [None, Some(100u64), Some(20), Some(0)] {
+            // gap None = no keep-awake; u64::MAX = same-state pulses, back to back.
+            for gap in [None, Some(100u64), Some(0), Some(u64::MAX)] {
                 let pulse = gap.is_some();
                 if pulse && warmer.is_none() {
                     continue;
                 }
+                let same = gap == Some(u64::MAX);
                 let mut times = Vec::new();
                 for _ in 0..4 {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     if let (true, Some(w)) = (pulse, warmer.as_mut()) {
                         let held = Instant::now();
                         while held.elapsed().as_millis() < 1500 {
-                            w.pulse();
-                            std::thread::sleep(std::time::Duration::from_millis(gap.unwrap_or(0)));
+                            if same {
+                                stt.pulse();
+                            } else {
+                                w.pulse();
+                                std::thread::sleep(std::time::Duration::from_millis(gap.unwrap_or(0)));
+                            }
                         }
                     }
                     let t = Instant::now();
@@ -122,7 +128,7 @@ pub fn run(args: &[String]) -> i32 {
                 times.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 println!(
                     "        after 3 s idle{}: median {:.3} s  min {:.3} s",
-                    gap.map(|g| format!(" + 1.5 s keep-awake (gap {g} ms)")).unwrap_or_default(),
+                    gap.map(|g| if g == u64::MAX { " + 1.5 s keep-awake on the take's own state".to_string() } else { format!(" + 1.5 s keep-awake (gap {g} ms)") }).unwrap_or_default(),
                     times[times.len() / 2],
                     times[0]
                 );

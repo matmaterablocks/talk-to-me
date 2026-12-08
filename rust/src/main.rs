@@ -65,34 +65,11 @@ fn main() {
         };
         ui::hide();
 
-        // Keeps the GPU clocked up while you hold the keys (see stt::Transcriber::warmer).
-        let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        // `pulsing` is held during each pass so a take never starts while one is still on the GPU.
-        let pulsing = std::sync::Arc::new(std::sync::Mutex::new(()));
-        let warmer_thread = fast.warmer().filter(|_| cfg.use_gpu && cfg.keep_gpu_awake).map(|mut w| {
-            let holding = holding.clone();
-            let pulsing = pulsing.clone();
-            let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
-            std::thread::spawn(move || loop {
-                std::thread::park();
-                while holding.load(std::sync::atomic::Ordering::Relaxed) {
-                    {
-                        let _busy = pulsing.lock().unwrap();
-                        if !holding.load(std::sync::atomic::Ordering::Relaxed) {
-                            break;
-                        }
-                        w.pulse();
-                    }
-                    std::thread::sleep(gap);
-                }
-            })
-        });
-        let set_holding = |on: bool| {
-            holding.store(on, std::sync::atomic::Ordering::Relaxed);
-            if let (true, Some(t)) = (on, &warmer_thread) {
-                t.thread().unpark();
-            }
-        };
+        // Keeps the GPU clocked up while you hold the keys: the worker itself runs tiny passes on the
+        // model the take will most likely use, between events (see stt::Transcriber::pulse).
+        let keep_awake = cfg.use_gpu && cfg.keep_gpu_awake && stt::GPU_BUILD;
+        let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
+        let mut held_since: Option<Instant> = None;
 
         let has_accurate = accurate.is_some();
         let fast_now = move |cfg: &config::Config| cfg.mode == "fast" || !has_accurate;
@@ -112,13 +89,31 @@ fn main() {
             let label = if fast_now(cfg) { "\u{26A1}  Fast" } else { "\u{25CF}  Accurate" };
             ui::flash(label, ui::CORAL, 1200);
         };
-        for ev in rx {
+        loop {
+            let ev = match held_since {
+                Some(since) if keep_awake => match rx.recv_timeout(gap) {
+                    Ok(ev) => ev,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
+                        match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
+                            (true, Some(a)) => a.pulse(),
+                            _ => fast.pulse(),
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
+                },
+                _ => match rx.recv() {
+                    Ok(ev) => ev,
+                    Err(_) => break,
+                },
+            };
             match ev {
                 hotkey::Event::Start { target: hwnd } => {
                     target = hwnd;
                     cancelled = false;
                     mic.start();
-                    set_holding(true);
+                    held_since = Some(Instant::now());
                     ui::show(if fast_now(&cfg) { "\u{26A1}  Listening" } else { "\u{25CF}  Listening" }, ui::CORAL);
                 }
                 hotkey::Event::Toggle => {
@@ -134,29 +129,42 @@ fn main() {
                 }
                 hotkey::Event::Stop => {
                     let released = Instant::now();
+                    let since = held_since.take();
                     if cancelled {
-                        set_holding(false);
                         mic.stop();
                         continue;
                     }
                     // Release tail: keep recording a moment in case the last word was still going, unless
                     // the mic shows you'd already stopped (decided 80 ms after key-up, like the Python app).
+                    // The GPU stays busy through the tail too, so its clocks haven't dropped when the take starts.
+                    let held = since.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                    let likely_accurate =
+                        pick_accurate(&cfg, has_accurate, (held * audio::WHISPER_RATE as f32) as usize);
+                    let mut wait = |until: Instant| {
+                        while Instant::now() < until {
+                            if keep_awake {
+                                match (likely_accurate, accurate.as_mut()) {
+                                    (true, Some(a)) => a.pulse(),
+                                    _ => fast.pulse(),
+                                }
+                            } else {
+                                std::thread::sleep(until - Instant::now());
+                            }
+                        }
+                    };
                     let tail = cfg.release_tail_ms as u64;
                     let probe = tail.min(80);
-                    std::thread::sleep(Duration::from_millis(probe));
+                    wait(released + Duration::from_millis(probe));
                     let skipped_tail = mic.quiet_now();
                     if !skipped_tail {
-                        std::thread::sleep(Duration::from_millis(tail - probe));
+                        wait(released + Duration::from_millis(tail));
                     }
-                    // The GPU stays busy through the tail so its clocks haven't dropped when the take starts.
-                    set_holding(false);
                     let audio = mic.stop();
                     if audio.len() < audio::WHISPER_RATE as usize / 4 {
                         ui::hide(); // accidental tap
                         continue;
                     }
                     ui::show("\u{25CF}  Transcribing", ui::BLUE);
-                    drop(pulsing.lock().unwrap()); // wait out a warm-up pass still on the GPU
                     let t = Instant::now();
                     let use_accurate = pick_accurate(&cfg, has_accurate, audio.len());
                     let engine = match (use_accurate, accurate.as_mut()) {

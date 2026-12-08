@@ -111,6 +111,24 @@ impl Warmer {
     /// A deliberately tiny pass (2 s window, 1 token, ~tens of ms): enough to keep the GPU clocked
     /// up without slowing the real transcription that follows when you let go.
     pub fn pulse(&mut self) {
+        pulse_state(&mut self.state);
+    }
+}
+
+#[cfg(feature = "whisper")]
+impl Transcriber {
+    /// The same tiny pass on this model's own working state, so the take that follows finds its
+    /// buffers and the GPU both warm. No-op on CPU builds.
+    pub fn pulse(&mut self) {
+        if GPU_BUILD {
+            pulse_state(&mut self.state);
+        }
+    }
+}
+
+#[cfg(feature = "whisper")]
+fn pulse_state(state: &mut whisper_rs::WhisperState) {
+    {
         use whisper_rs::{FullParams, SamplingStrategy};
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_n_threads(1);
@@ -124,7 +142,7 @@ impl Warmer {
         p.set_print_realtime(false);
         p.set_print_special(false);
         p.set_print_timestamps(false);
-        let _ = self.state.full(p, &[0.0; 17_600]);
+        let _ = state.full(p, &[0.0; 17_600]);
     }
 }
 
@@ -151,6 +169,8 @@ impl Transcriber {
     pub fn warmer(&self) -> Option<Warmer> {
         None
     }
+
+    pub fn pulse(&mut self) {}
 }
 
 #[allow(dead_code)]

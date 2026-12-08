@@ -56,10 +56,14 @@ public enum LongTake {
     /// piece needs room left for what was said: about 6 tokens a second, plus a few for the start. The word list
     /// is kept before the take's earlier words. Returns how many of each to keep (the word list from its start,
     /// the earlier words from their end).
-    public static func promptBudget(seconds: Double, hint: Int, earlier: Int, context: Int = 224) -> (hint: Int, earlier: Int) {
+    /// WhisperKit also feeds a prompt through the decoder one token at a time (whisper.cpp does it in one go), so
+    /// each earlier-words token costs a decoder step on the pass you wait for after letting go: at most
+    /// `maxEarlier` of them (the end of the last sentence or so), not Windows' full 200 characters.
+    public static func promptBudget(seconds: Double, hint: Int, earlier: Int, context: Int = 224,
+                                    maxEarlier: Int = 24) -> (hint: Int, earlier: Int) {
         let room = max(0, context - 4 - Int((min(seconds, 30) * 6).rounded(.up)) - 16)
         let h = min(hint, room)
-        return (h, min(earlier, room - h))
+        return (h, min(earlier, room - h, maxEarlier))
     }
 
     // ------------------------------------------------------------ Live preview

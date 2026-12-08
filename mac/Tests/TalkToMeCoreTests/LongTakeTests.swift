@@ -47,6 +47,8 @@ final class LongTakeTests: XCTestCase {
         XCTAssertEqual(b.hint, 30)
         XCTAssertEqual(b.hint + b.earlier, 224 - 4 - 162 - 16)
         XCTAssertEqual(LongTake.promptBudget(seconds: 27, hint: 120, earlier: 50).earlier, 0)
+        // Earlier words cost a decoder step each on WhisperKit: only the last few go in.
+        XCTAssertEqual(LongTake.promptBudget(seconds: 5, hint: 0, earlier: 50).earlier, 24)
     }
 
     func testPreviewShowsLastWords() {

@@ -43,7 +43,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            fast_model: app_dir().join("models").join("ggml-small.en.bin"),
+            fast_model: app_dir().join("models").join("ggml-small.en-q8_0.bin"),
             accurate_model: app_dir().join("models").join("ggml-large-v3-turbo-q5_0.bin"),
             mode: "accurate".into(),
             accurate_short_seconds: 3.0,

@@ -33,7 +33,13 @@ Swift + WhisperKit (`mac/`).
 (Python CPU small.en measured 1.3-1.85 s on 11/30.) q8_0 turbo ≈ q5_0. What it took: encoder window sized to the take
 (`trim_encoder`, same rule as Python's chunk_length; the full 30 s window costs ~4.3 s turbo / ~2 s small),
 no temperature fallback, whisper.cpp built with clang-cl (MSVC's build was ~10x slower on CPU). Still slower: long
-takes in Fast (whisper.cpp's decoder). The first Vulkan build was slow and repeated words; re-test with the fixes.
+takes in Fast with the f16 small.en model.
+
+**12/8 update: quantized small.en (q8_0) fixes Fast.** Same clips, CUDA, trimmed: f16 0.34 / 0.76 / 1.81 s,
+**q8_0 0.15 / 0.24 / 0.93 s**, q5_1 0.16 / 0.24 / 0.91 s (q5_1 changed one word, so q8_0 is the default). Python
+small.en: 0.74 / 0.82 / 1.10. Turbo q8_0 ≈ q5_0 (0.71 s on 5.7 s), so Accurate stays q5_0.
+
+The first Vulkan build was slow and repeated words; re-test with the fixes.
 
 Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as today), Vulkan 57 MB (no extra DLLs).
 
@@ -78,6 +84,6 @@ cargo build --release                 # CPU
 cargo build --release --features cuda # NVIDIA (needs CUDA toolkit + cmake + LLVM)
 ```
 Put ggml models in `%APPDATA%\TalkToMe-rs\models\` (from https://huggingface.co/ggerganov/whisper.cpp):
-`ggml-small.en.bin` (Fast, required) and `ggml-large-v3-turbo-q5_0.bin` (Accurate, optional),
+`ggml-small.en-q8_0.bin` (Fast, required; q8_0 is 2x faster than f16 on the T1200, same text) and `ggml-large-v3-turbo-q5_0.bin` (Accurate, optional),
 or set `fast_model` / `accurate_model` in config.json.
 Debug builds keep a console window showing load time and per-take timings.

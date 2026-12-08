@@ -3,8 +3,8 @@
 **Why:** one small exe (a few MB plus the model) that starts in about a second, instead of the ~1 GB
 Python bundle. A single native binary is also much easier to code-sign and to get past IT review.
 
-**Rule while porting:** the Python app stays the shipping version, with its releases and self-updater
-untouched, until the Rust app reaches parity. Speed comes first: anything that could slow listening or
+**Status 12/8:** the Rust app ships as Windows 2.0.0 and replaces the Python app (see item 9). Before that
+the rule was: the Python app stays the shipping version until the Rust app reaches parity. Speed comes first: anything that could slow listening or
 transcription gets measured against the Python app and flagged before it ships. The Mac app stays native
 Swift + WhisperKit (`mac/`).
 
@@ -97,8 +97,16 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    start-up and error lines only, capped at ~1 MB. Dictations go on the clipboard marked private (kept out of
    clipboard history and cloud sync), and your previous clipboard text is put back. Voice training stays in
    the Python app.)
-9. **Updates + installer**: ask-before-update for new installs, checksums, signed exe, config migration from the Python app
-10. **Optional Claude cleanup** (off by default)
+9. ~~Updates + installer~~ (done for 2.0.0: packaging/installer.iss installs over the Python app (same AppId, folder,
+   TalkToMe.exe and shortcuts) and removes its program files; Vulkan exe when the PC has vulkan-1.dll, else CPU.
+   Settings in %LOCALAPPDATA%\TalkToMe\settings.json; the Python config.json (packaged or script install) is
+   carried over on first start (rust/src/migrate.rs). Models fetched on first start (rust/src/models.rs: pinned
+   Hugging Face commit, SHA-256 checked, WinHTTP so the system proxy works), Fast first; old CTranslate2 models
+   removed once the new ones load. Self-update (rust/src/update.rs) and IT policies (rust/src/policy.rs) as in
+   Python. Script installs get packaging/handover/talktome.py in TalkToMe.zip, which runs the new installer.
+   build-rust.yml tests install over Python 1.1.1, first start, restart, update, uninstall. Not done: code signing.)
+10. **Not ported** (Python-only features dropped in 2.0 unless asked for): optional Claude cleanup, Train on my
+    voice / Read aloud, shortcut hints panel, tap to toggle, custom talk keys, choosing a microphone, type mode.
 
 ## Stays in Python for now
 
@@ -114,7 +122,8 @@ cd rust
 cargo build --release                 # CPU
 cargo build --release --features cuda # NVIDIA (needs CUDA toolkit + cmake + LLVM)
 ```
-Put ggml models in `%APPDATA%\TalkToMe-rs\models\` (from https://huggingface.co/ggerganov/whisper.cpp):
+The app downloads its models itself into `%LOCALAPPDATA%\TalkToMe\models\`; by hand they're (from https://huggingface.co/ggerganov/whisper.cpp):
 `ggml-small.en-q8_0.bin` (Fast, required; q8_0 is 2x faster than f16 on the T1200, same text) and `ggml-large-v3-turbo-q5_0.bin` (Accurate, optional),
-or set `fast_model` / `accurate_model` in config.json.
+or set `fast_model` / `accurate_model` in settings.json. A `config.json` next to TalkToMe.exe makes a portable copy
+(settings, lists, log there; never self-updates).
 Debug builds keep a console window showing load time and per-take timings.

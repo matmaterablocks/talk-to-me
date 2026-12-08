@@ -39,6 +39,11 @@ takes in Fast with the f16 small.en model.
 **q8_0 0.15 / 0.24 / 0.93 s**, q5_1 0.16 / 0.24 / 0.91 s (q5_1 changed one word, so q8_0 is the default). Python
 small.en: 0.74 / 0.82 / 1.10. Turbo q8_0 ≈ q5_0 (0.71 s on 5.7 s), so Accurate stays q5_0.
 
+**12/8 real takes on the laptop (letting go to text on screen):** short (Fast) 0.3-0.4 s vs Python Fast 0.9-1.0 s;
+4-6 s (Accurate) 0.8-1.0 s; 8 s 1.2 s; 15 s 1.45 s vs Python Accurate ~3 s. The key was keeping the GPU awake with
+tiny passes on the *take's own* model state (Fast, or Accurate once the hold passes the adaptive cutoff) and through
+the release tail: a laptop GPU idles at ~300 MHz, and a separate warm-up state only won back part of the loss.
+
 The first Vulkan build was slow and repeated words; re-test with the fixes.
 
 Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as today), Vulkan 57 MB (no extra DLLs).

@@ -184,7 +184,7 @@ fn main() {
         let mut committed = 0usize;
         let mut last_cut_check = Instant::now();
         // Live preview (long takes): the last words heard so far, and when the last preview pass ran.
-        let mut preview: Option<String> = None;
+        let mut preview: Option<(String, String)> = None; // (pill line, everything heard so far)
         let mut last_preview = Instant::now();
         let mut target = 0usize;
         let mut target_focus = 0usize;
@@ -202,7 +202,9 @@ fn main() {
                     match rx.recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) }) {
                         Ok(ev) => ev,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                            if hands_free && (since.elapsed() >= limit || new_click(&mut buttons)) =>
+                            if hands_free
+                                && (since.elapsed() >= limit
+                                    || (new_click(&mut buttons) && !ui::mouse_on_overlay())) =>
                         {
                             // A mouse click stops hands-free (the click still goes through). And a forgotten
                             // hands-free take must not record a whole meeting: stop and transcribe.
@@ -221,7 +223,7 @@ fn main() {
                             } else if cfg.show_timer && secs != shown_secs {
                                 shown_secs = secs;
                                 match &preview {
-                                    Some(words) => ui::show(&format!("{words}  {secs} s"), ui::WHITE),
+                                    Some((words, full)) => ui::show_preview(&format!("{words}  {secs} s"), full),
                                     None => ui::show(
                                         &listening_label(&cfg, Some(secs), hands_free, to_scratch),
                                         pill_color(to_scratch),
@@ -282,11 +284,12 @@ fn main() {
                                                 "\u{25CF}"
                                             };
                                             let words = format!("{icon}  {words}");
+                                            let full = all.trim().to_string();
                                             match cfg.show_timer {
-                                                true => ui::show(&format!("{words}  {secs} s"), ui::WHITE),
-                                                false => ui::show(&words, ui::WHITE),
+                                                true => ui::show_preview(&format!("{words}  {secs} s"), &full),
+                                                false => ui::show_preview(&words, &full),
                                             }
-                                            preview = Some(words);
+                                            preview = Some((words, full));
                                         }
                                     }
                                 }

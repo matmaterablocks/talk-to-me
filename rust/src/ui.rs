@@ -30,9 +30,26 @@ struct PillState {
     color: u32,
     visible: bool,
     hide_after_ms: u32,
+    /// Showing the live preview: a click opens the panel with everything heard so far.
+    clickable: bool,
 }
 static STATE: Mutex<PillState> =
-    Mutex::new(PillState { text: Vec::new(), color: CORAL, visible: false, hide_after_ms: 0 });
+    Mutex::new(PillState { text: Vec::new(), color: CORAL, visible: false, hide_after_ms: 0, clickable: false });
+
+const WM_PANEL: u32 = WM_APP + 3;
+static PANEL: AtomicUsize = AtomicUsize::new(0);
+/// The live preview panel: the whole take so far, word-wrapped, scrolled with the mouse wheel.
+struct PanelState {
+    text: Vec<u16>,
+    open: bool,
+    /// Pixels scrolled from the top, the text's full height, and the visible height.
+    scroll: i32,
+    content: i32,
+    view: i32,
+    line: i32,
+}
+static PANEL_STATE: Mutex<PanelState> =
+    Mutex::new(PanelState { text: Vec::new(), open: false, scroll: 0, content: 0, view: 0, line: 20 });
 
 /// What the tray menu shows as checked; the worker thread keeps it current.
 #[derive(Clone, Copy)]
@@ -83,16 +100,43 @@ fn rgb(c: u32) -> COLORREF {
 }
 
 fn post(show: bool, text: &str, color: u32, hide_after_ms: u32) {
+    post_pill(show, text, color, hide_after_ms, false);
+}
+
+fn post_pill(show: bool, text: &str, color: u32, hide_after_ms: u32, clickable: bool) {
     {
         let mut s = STATE.lock().unwrap();
         s.text = text.encode_utf16().collect();
         s.color = color;
         s.visible = show;
         s.hide_after_ms = hide_after_ms;
+        s.clickable = clickable;
     }
     let h = PILL.load(Ordering::Relaxed);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_PILL, 0, 0) };
+    }
+}
+
+/// Live preview: `line` in the pill (the last few words), `full` in the panel a click on the pill opens.
+pub fn show_preview(line: &str, full: &str) {
+    PANEL_STATE.lock().unwrap().text = full.encode_utf16().collect();
+    post_pill(true, line, WHITE, 0, true);
+    let h = PANEL.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe { PostMessageW(h as HWND, WM_PANEL, 0, 0) };
+    }
+}
+
+/// True when the mouse is over the pill or the preview panel (a click there isn't a "stop" click).
+pub fn mouse_on_overlay() -> bool {
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) == 0 {
+            return false;
+        }
+        let w = GetAncestor(WindowFromPoint(pt), GA_ROOT) as usize;
+        w != 0 && (w == PILL.load(Ordering::Relaxed) || w == PANEL.load(Ordering::Relaxed))
     }
 }
 
@@ -114,15 +158,27 @@ unsafe fn font(hdc: HDC) -> HFONT {
 }
 
 unsafe fn place(hwnd: HWND) {
-    let (text, hide_ms) = {
+    let (text, hide_ms, clickable) = {
         let s = STATE.lock().unwrap();
-        if !s.visible {
-            KillTimer(hwnd, TIMER_HIDE);
-            ShowWindow(hwnd, SW_HIDE);
-            return;
-        }
-        (s.text.clone(), s.hide_after_ms)
+        (s.text.clone(), s.hide_after_ms, s.visible && s.clickable)
     };
+    // Click-through, except while it shows the live preview.
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    let want = if clickable { ex & !(WS_EX_TRANSPARENT as isize) } else { ex | WS_EX_TRANSPARENT as isize };
+    if want != ex {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+    }
+    if !clickable {
+        let was_open = std::mem::replace(&mut PANEL_STATE.lock().unwrap().open, false);
+        if was_open {
+            ShowWindow(PANEL.load(Ordering::Relaxed) as HWND, SW_HIDE);
+        }
+    }
+    if !STATE.lock().unwrap().visible {
+        KillTimer(hwnd, TIMER_HIDE);
+        ShowWindow(hwnd, SW_HIDE);
+        return;
+    }
     let hdc = GetDC(hwnd);
     let f = font(hdc);
     let old = SelectObject(hdc, f as _);
@@ -154,6 +210,26 @@ unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             place(hwnd);
             0
         }
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT, // clicks never take focus from your app
+        WM_SETCURSOR if STATE.lock().unwrap().clickable => {
+            SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+            1
+        }
+        WM_LBUTTONUP if STATE.lock().unwrap().clickable => {
+            let open = {
+                let mut p = PANEL_STATE.lock().unwrap();
+                p.open = !p.open;
+                p.scroll = i32::MAX; // open at the newest words
+                p.open
+            };
+            let panel = PANEL.load(Ordering::Relaxed) as HWND;
+            if open {
+                layout_panel(panel);
+            } else {
+                ShowWindow(panel, SW_HIDE);
+            }
+            0
+        }
         WM_TIMER if wp == TIMER_HIDE => {
             KillTimer(hwnd, TIMER_HIDE);
             STATE.lock().unwrap().visible = false;
@@ -179,6 +255,145 @@ unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             DrawTextW(hdc, text.as_mut_ptr(), text.len() as i32, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, old);
             DeleteObject(f as _);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn dpi_scale(hdc: HDC) -> f32 {
+    unsafe { GetDeviceCaps(hdc, LOGPIXELSY as i32) as f32 / 96.0 }
+}
+
+/// Sizes the panel to its text (up to half the screen's height) just above the pill, keeping your scroll
+/// position unless you were at the bottom, where it follows the newest words.
+unsafe fn layout_panel(hwnd: HWND) {
+    if hwnd.is_null() || !PANEL_STATE.lock().unwrap().open {
+        return;
+    }
+    let pill = PILL.load(Ordering::Relaxed) as HWND;
+    let mut pr: RECT = std::mem::zeroed();
+    GetWindowRect(pill, &mut pr);
+    let mon = MonitorFromWindow(pill, MONITOR_DEFAULTTOPRIMARY);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(mon, &mut mi);
+    let work = mi.rcWork;
+    let hdc = GetDC(hwnd);
+    let scale = dpi_scale(hdc);
+    let pad = (14.0 * scale) as i32;
+    let w = ((640.0 * scale) as i32).min(work.right - work.left - 40);
+    let mut text = PANEL_STATE.lock().unwrap().text.clone();
+    let f = font(hdc);
+    let old = SelectObject(hdc, f as _);
+    let mut rc = RECT { left: 0, top: 0, right: w - 2 * pad - (6.0 * scale) as i32, bottom: 0 };
+    DrawTextW(
+        hdc,
+        text.as_mut_ptr(),
+        text.len() as i32,
+        &mut rc,
+        DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+    );
+    SelectObject(hdc, old);
+    DeleteObject(f as _);
+    ReleaseDC(hwnd, hdc);
+    let content = rc.bottom - rc.top;
+    let max_h = (pr.top - work.top) / 2;
+    let h = (content + 2 * pad).min(max_h).max(2 * pad + 10);
+    {
+        let mut p = PANEL_STATE.lock().unwrap();
+        let view = h - 2 * pad;
+        let at_bottom = p.scroll >= p.content - p.view - 4;
+        p.content = content;
+        p.view = view;
+        p.line = (20.0 * scale) as i32;
+        let max_scroll = (content - view).max(0);
+        p.scroll = if at_bottom { max_scroll } else { p.scroll.clamp(0, max_scroll) };
+    }
+    let x = (pr.left + pr.right - w) / 2;
+    let y = pr.top - h - (8.0 * scale) as i32;
+    let r = (16.0 * scale) as i32;
+    SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r), 0);
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PANEL => {
+            layout_panel(hwnd);
+            0
+        }
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_MOUSEWHEEL => {
+            let delta = ((wp >> 16) & 0xffff) as u16 as i16 as i32;
+            {
+                let mut p = PANEL_STATE.lock().unwrap();
+                let max_scroll = (p.content - p.view).max(0);
+                p.scroll = (p.scroll - delta * p.line * 3 / 120).clamp(0, max_scroll);
+                // 3 lines a notch
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_LBUTTONUP => {
+            // Click the panel to close it again.
+            PANEL_STATE.lock().unwrap().open = false;
+            ShowWindow(hwnd, SW_HIDE);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            // Draw off-screen first so scrolling doesn't flicker.
+            let mem = CreateCompatibleDC(hdc);
+            let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+            let old_bmp = SelectObject(mem, bmp as _);
+            let bg = CreateSolidBrush(rgb(BG));
+            FillRect(mem, &rc, bg);
+            DeleteObject(bg as _);
+            let scale = dpi_scale(hdc);
+            let pad = (14.0 * scale) as i32;
+            let (mut text, scroll, content, view) = {
+                let p = PANEL_STATE.lock().unwrap();
+                (p.text.clone(), p.scroll, p.content, p.view)
+            };
+            let f = font(mem);
+            let old = SelectObject(mem, f as _);
+            SetBkMode(mem, TRANSPARENT as i32);
+            SetTextColor(mem, rgb(0xececf0));
+            let clip = CreateRectRgn(pad, pad, rc.right - pad, rc.bottom - pad);
+            SelectClipRgn(mem, clip);
+            let mut tr = RECT {
+                left: pad,
+                top: pad - scroll,
+                right: rc.right - pad - (6.0 * scale) as i32,
+                bottom: pad - scroll + content + 4,
+            };
+            DrawTextW(mem, text.as_mut_ptr(), text.len() as i32, &mut tr, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+            SelectClipRgn(mem, std::ptr::null_mut());
+            DeleteObject(clip as _);
+            if content > view && view > 0 {
+                // A thin scroll indicator on the right (scroll with the mouse wheel).
+                let track = rc.bottom - 2 * pad;
+                let bar_h = (track * view / content).max((20.0 * scale) as i32);
+                let top = pad + (track - bar_h) * scroll / (content - view).max(1);
+                let x = rc.right - (8.0 * scale) as i32;
+                let thumb = CreateSolidBrush(rgb(0x6b6b70));
+                let br = RECT { left: x, top, right: x + (3.0 * scale).max(2.0) as i32, bottom: top + bar_h };
+                FillRect(mem, &br, thumb);
+                DeleteObject(thumb as _);
+            }
+            SelectObject(mem, old);
+            DeleteObject(f as _);
+            BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            DeleteObject(bmp as _);
+            DeleteDC(mem);
             EndPaint(hwnd, &ps);
             0
         }
@@ -428,6 +643,27 @@ pub fn init() {
         );
         SetLayeredWindowAttributes(pill, 0, 235, LWA_ALPHA); // ~0.92 like the Python pill
         PILL.store(pill as usize, Ordering::Relaxed);
+
+        let panel_class = wide("TalkToMePreview");
+        wc.lpfnWndProc = Some(panel_proc);
+        wc.lpszClassName = panel_class.as_ptr();
+        RegisterClassW(&wc);
+        let panel = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            panel_class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            inst,
+            std::ptr::null(),
+        );
+        SetLayeredWindowAttributes(panel, 0, 240, LWA_ALPHA);
+        PANEL.store(panel as usize, Ordering::Relaxed);
         PostMessageW(pill, WM_PILL, 0, 0); // anything shown before the window existed
 
         let tray = CreateWindowExW(

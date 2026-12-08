@@ -3,6 +3,7 @@
 
 use std::io::Write;
 
+/// `total_s`: from letting go to Ctrl+V being sent (since 12/8; earlier logs also counted the 0.25 s clipboard wait).
 pub fn take(audio_s: f32, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32) {
     let path = crate::config::app_dir().join("talktome-rs.log");
     if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {

@@ -36,6 +36,11 @@ pub struct Config {
     pub keep_awake_gap_ms: u64,
     /// Seconds counter in the Listening pill while you talk (testing aid, off by default).
     pub show_timer: bool,
+    /// Double-tap the talk keys (or Ctrl+Win+Space) for hands-free: listens until any key or click,
+    /// then pastes where you started. Esc throws the take away.
+    pub double_tap_handsfree: bool,
+    /// A hands-free take stops by itself after this long and is transcribed (the pill counts down the last 30 s).
+    pub tap_limit_minutes: f32,
     /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
@@ -62,6 +67,8 @@ impl Default for Config {
             keep_gpu_awake: true,
             keep_awake_gap_ms: 20,
             show_timer: false,
+            double_tap_handsfree: true,
+            tap_limit_minutes: 5.0,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

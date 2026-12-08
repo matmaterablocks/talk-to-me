@@ -24,6 +24,19 @@ fn pick_accurate(cfg: &config::Config, have_accurate: bool, samples: usize) -> b
         && (cfg.full_accurate || samples as f32 >= cfg.accurate_short_seconds * audio::WHISPER_RATE as f32)
 }
 
+/// True when a mouse button went down since the last call (`was` keeps left/right/middle).
+#[cfg(windows)]
+fn new_click(was: &mut [bool; 3]) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let mut clicked = false;
+    for (i, vk) in [0x01, 0x02, 0x04].into_iter().enumerate() {
+        let now = unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
+        clicked |= now && !was[i];
+        was[i] = now;
+    }
+    clicked
+}
+
 #[cfg(windows)]
 fn main() {
     use std::time::{Duration, Instant};
@@ -33,6 +46,7 @@ fn main() {
         std::process::exit(bench::run(&args[1..]));
     }
 
+    let double_tap = config::load().double_tap_handsfree;
     let (tx, rx) = std::sync::mpsc::channel();
     // Models load here while the tray icon and pill come up on the main thread.
     std::thread::spawn(move || {
@@ -71,25 +85,36 @@ fn main() {
         let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
         let mut held_since: Option<Instant> = None;
         let mut shown_secs = 0u64;
+        let mut hands_free = false;
+        // Mouse buttons are polled while hands-free (a few microseconds; no mouse hook needed).
+        let mut buttons = [false; 3];
+        let limit = Duration::from_secs_f32(cfg.tap_limit_minutes.max(0.5) * 60.0);
 
         let has_accurate = accurate.is_some();
         let fast_now = move |cfg: &config::Config| cfg.mode == "fast" || !has_accurate;
         // Tray checkmarks + hover text follow the current mode.
         let publish = move |cfg: &config::Config| {
             let fast = fast_now(cfg);
-            *ui::STATUS.lock().unwrap() = ui::Status { fast, full_accurate: cfg.full_accurate, has_accurate };
+            *ui::STATUS.lock().unwrap() = ui::Status {
+                fast,
+                full_accurate: cfg.full_accurate,
+                has_accurate,
+                double_tap: cfg.double_tap_handsfree,
+            };
             ui::set_tray_tip(if fast { "Talk To Me \u{2014} Fast" } else { "Talk To Me \u{2014} Accurate" });
         };
         publish(&cfg);
-        // "Listening", plus whole seconds held when the timer is on.
-        let listening_label = move |cfg: &config::Config, secs: Option<u64>| {
+        // "Listening" (or the hands-free hint), plus whole seconds held when the timer is on.
+        let listening_label = move |cfg: &config::Config, secs: Option<u64>, hands_free: bool| {
             let icon = if fast_now(cfg) { "\u{26A1}" } else { "\u{25CF}" };
+            let what = if hands_free { "Hands-free \u{2014} any key or click stops" } else { "Listening" };
             match secs {
-                Some(s) => format!("{icon}  Listening  {s} s"),
-                None => format!("{icon}  Listening"),
+                Some(s) => format!("{icon}  {what}  {s} s"),
+                None => format!("{icon}  {what}"),
             }
         };
         let mut target = 0usize;
+        let mut target_focus = 0usize;
         let mut cancelled = false;
         let switch = |cfg: &mut config::Config, fast: bool| {
             cfg.mode = if fast { "fast".into() } else { "accurate".into() };
@@ -100,40 +125,73 @@ fn main() {
         };
         loop {
             let ev = match held_since {
-                Some(since) if keep_awake || cfg.show_timer => match rx
-                    .recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) })
-                {
-                    Ok(ev) => ev,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let secs = since.elapsed().as_secs();
-                        if cfg.show_timer && secs != shown_secs {
-                            shown_secs = secs;
-                            ui::show(&listening_label(&cfg, Some(secs)), ui::CORAL);
+                Some(since) if keep_awake || cfg.show_timer => {
+                    match rx.recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) }) {
+                        Ok(ev) => ev,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            if hands_free && (since.elapsed() >= limit || new_click(&mut buttons)) =>
+                        {
+                            // A mouse click stops hands-free (the click still goes through). And a forgotten
+                            // hands-free take must not record a whole meeting: stop and transcribe.
+                            hotkey::FORCE_IDLE.store(true, std::sync::atomic::Ordering::Relaxed);
+                            hotkey::Event::StopHandsFree
                         }
-                        if keep_awake {
-                            let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
-                            match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
-                                (true, Some(a)) => a.pulse(),
-                                _ => fast.pulse(),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            let secs = since.elapsed().as_secs();
+                            let left = limit.saturating_sub(since.elapsed()).as_secs();
+                            if hands_free && left < 30 {
+                                if left + 1 != shown_secs {
+                                    shown_secs = left + 1;
+                                    ui::show(&format!("\u{25CF}  Stops in {} s", left + 1), ui::AMBER);
+                                }
+                            } else if cfg.show_timer && secs != shown_secs {
+                                shown_secs = secs;
+                                ui::show(&listening_label(&cfg, Some(secs), hands_free), ui::CORAL);
                             }
+                            if keep_awake {
+                                let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
+                                match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
+                                    (true, Some(a)) => a.pulse(),
+                                    _ => fast.pulse(),
+                                }
+                            }
+                            continue;
                         }
-                        continue;
+                        Err(_) => break,
                     }
-                    Err(_) => break,
-                },
+                }
                 _ => match rx.recv() {
                     Ok(ev) => ev,
                     Err(_) => break,
                 },
             };
             match ev {
-                hotkey::Event::Start { target: hwnd } => {
+                hotkey::Event::Start { target: hwnd, focus } => {
                     target = hwnd;
+                    target_focus = focus;
                     cancelled = false;
+                    hands_free = false;
                     mic.start();
                     held_since = Some(Instant::now());
                     shown_secs = 0;
-                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0)), ui::CORAL);
+                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0), false), ui::CORAL);
+                }
+                hotkey::Event::HandsFree => {
+                    if held_since.is_some() && !cancelled {
+                        hands_free = true;
+                        new_click(&mut buttons); // only clicks from now on count
+                        let secs = held_since.map(|t| t.elapsed().as_secs());
+                        ui::show(&listening_label(&cfg, secs.filter(|_| cfg.show_timer), true), ui::CORAL);
+                    }
+                }
+                hotkey::Event::Cancel => {
+                    hands_free = false;
+                    if held_since.take().is_some() {
+                        mic.stop();
+                        if !cancelled {
+                            ui::hide(); // (a speed switch leaves its notice up)
+                        }
+                    }
                 }
                 hotkey::Event::Toggle => {
                     cancelled = true;
@@ -141,14 +199,22 @@ fn main() {
                     switch(&mut cfg, to_fast);
                 }
                 hotkey::Event::SetFast(fast) => switch(&mut cfg, fast),
+                hotkey::Event::SetDoubleTap(on) => {
+                    cfg.double_tap_handsfree = on;
+                    config::save(&cfg);
+                    publish(&cfg);
+                }
                 hotkey::Event::ToggleFullAccurate => {
                     cfg.full_accurate = !cfg.full_accurate;
                     config::save(&cfg);
                     publish(&cfg);
                 }
-                hotkey::Event::Stop => {
+                hotkey::Event::Stop | hotkey::Event::StopHandsFree => {
                     let released = Instant::now();
-                    let since = held_since.take();
+                    // Hands-free ends on a key or click you reach for after you've finished talking: no tail.
+                    let tail = if matches!(ev, hotkey::Event::StopHandsFree) { 0 } else { cfg.release_tail_ms as u64 };
+                    hands_free = false;
+                    let Some(since) = held_since.take() else { continue };
                     if cancelled {
                         mic.stop();
                         continue;
@@ -156,7 +222,7 @@ fn main() {
                     // Release tail: keep recording a moment in case the last word was still going, unless
                     // the mic shows you'd already stopped (decided 80 ms after key-up, like the Python app).
                     // The GPU stays busy through the tail too, so its clocks haven't dropped when the take starts.
-                    let held = since.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                    let held = since.elapsed().as_secs_f32();
                     let likely_accurate =
                         pick_accurate(&cfg, has_accurate, (held * audio::WHISPER_RATE as f32) as usize);
                     let mut wait = |until: Instant| {
@@ -171,7 +237,6 @@ fn main() {
                             }
                         }
                     };
-                    let tail = cfg.release_tail_ms as u64;
                     let probe = tail.min(80);
                     wait(released + Duration::from_millis(probe));
                     let skipped_tail = mic.quiet_now();
@@ -201,13 +266,21 @@ fn main() {
                                 if use_accurate { "accurate" } else { "fast" }
                             );
                             let stt_s = t.elapsed().as_secs_f32();
-                            paste::paste_into(target as _, &text);
+                            let (went, sent) = paste::paste_into(target as _, target_focus as _, &text);
+                            if let paste::Pasted::WindowGone = went {
+                                // (Scratchpad comes with the next port step.)
+                                ui::flash(
+                                    "\u{25CF}  That window closed \u{2014} text is on the clipboard",
+                                    ui::AMBER,
+                                    3000,
+                                );
+                            }
                             log::take(
                                 audio.len() as f32 / audio::WHISPER_RATE as f32,
                                 if use_accurate { "accurate" } else { "fast" },
                                 skipped_tail,
                                 stt_s,
-                                released.elapsed().as_secs_f32(),
+                                sent.map(|t| (t - released).as_secs_f32()).unwrap_or(-1.0),
                             );
                         }
                         Ok(_) => {}
@@ -217,7 +290,7 @@ fn main() {
             }
         }
     });
-    hotkey::run(tx);
+    hotkey::run(tx, double_tap);
 }
 
 #[cfg(not(windows))]

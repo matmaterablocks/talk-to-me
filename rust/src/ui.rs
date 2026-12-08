@@ -37,8 +37,10 @@ pub struct Status {
     pub fast: bool,
     pub full_accurate: bool,
     pub has_accurate: bool,
+    pub double_tap: bool,
 }
-pub static STATUS: Mutex<Status> = Mutex::new(Status { fast: false, full_accurate: false, has_accurate: false });
+pub static STATUS: Mutex<Status> =
+    Mutex::new(Status { fast: false, full_accurate: false, has_accurate: false, double_tap: true });
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -158,11 +160,15 @@ const CMD_ACCURATE: usize = 1;
 const CMD_FAST: usize = 2;
 const CMD_FULL: usize = 3;
 const CMD_SETTINGS: usize = 4;
+const CMD_DOUBLE_TAP: usize = 5;
 const CMD_QUIT: usize = 9;
 
 unsafe fn tray_menu(hwnd: HWND) {
-    let s = STATUS.lock().map(|s| (s.fast, s.full_accurate, s.has_accurate)).unwrap_or((false, false, false));
-    let (fast, full, has_acc) = s;
+    let s = STATUS
+        .lock()
+        .map(|s| (s.fast, s.full_accurate, s.has_accurate, s.double_tap))
+        .unwrap_or((false, false, false, true));
+    let (fast, full, has_acc, double_tap) = s;
     // Same layout as the Python app: everyday items on top, tuning knobs under More settings.
     let m = CreatePopupMenu();
     let speed = CreatePopupMenu();
@@ -183,11 +189,15 @@ unsafe fn tray_menu(hwnd: HWND) {
         AppendMenuW(m, MF_POPUP, sub as usize, l.as_ptr());
     };
     item(m, 0, "Hold Ctrl + Win to talk", false, false);
+    if double_tap {
+        item(m, 0, "Double-tap Ctrl + Win: hands-free (any key pastes)", false, false);
+    }
     item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !fast, has_acc);
     item(speed, CMD_FAST, "Fast", fast, true);
     submenu("Speed (Ctrl+Win+Shift)", speed);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
     item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", full, has_acc);
+    item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", double_tap, true);
     item(more, CMD_SETTINGS, "Open settings file", false, true);
     submenu("More settings", more);
     AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
@@ -201,6 +211,10 @@ unsafe fn tray_menu(hwnd: HWND) {
         CMD_ACCURATE => emit(Event::SetFast(false)),
         CMD_FAST => emit(Event::SetFast(true)),
         CMD_FULL => emit(Event::ToggleFullAccurate),
+        CMD_DOUBLE_TAP => {
+            crate::hotkey::set_double_tap(!double_tap); // this is the hook's own thread
+            emit(Event::SetDoubleTap(!double_tap));
+        }
         CMD_SETTINGS => {
             let path = wide(&crate::config::app_dir().join("config.json").to_string_lossy());
             let open = wide("open");

@@ -65,7 +65,10 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
 
 1. ~~Fast / Accurate~~ (done; first start on Fast while Accurate downloads comes with the installer)
 2. ~~Pill + tray~~ (done; still to add: Fast bolt badge on the tray icon, light/dark taskbar icon)
-3. **Hands-free**: double-tap latch, Ctrl+Win+Space, any key / click stops, Esc cancels, 5-min limit
+3. ~~Hands-free~~ (done: double-tap or Ctrl+Win+Space; any key (kept from the app), a lone modifier tap, a click or
+   the talk keys stop it; Esc cancels; shortcuts keep listening; 5-min limit with a 30 s countdown; text goes back to
+   the window and text box you started in, then you're returned to where you were. Tap-to-toggle not ported:
+   off by default in Python and unused)
 4. **Paste guard** + scratchpad when the start window is gone; stuck-key checks
 5. **Text pipeline**: local cleanup, numbers, spoken punctuation, voice formatting (lists, bold), HTML + Markdown clipboard
 6. **Personal lists**: words.txt (initial prompt), fixes.txt, Fix a word dialog

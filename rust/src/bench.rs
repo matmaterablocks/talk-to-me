@@ -128,7 +128,12 @@ pub fn run(args: &[String]) -> i32 {
                 times.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 println!(
                     "        after 3 s idle{}: median {:.3} s  min {:.3} s",
-                    gap.map(|g| if g == u64::MAX { " + 1.5 s keep-awake on the take's own state".to_string() } else { format!(" + 1.5 s keep-awake (gap {g} ms)") }).unwrap_or_default(),
+                    gap.map(|g| if g == u64::MAX {
+                        " + 1.5 s keep-awake on the take's own state".to_string()
+                    } else {
+                        format!(" + 1.5 s keep-awake (gap {g} ms)")
+                    })
+                    .unwrap_or_default(),
                     times[times.len() / 2],
                     times[0]
                 );

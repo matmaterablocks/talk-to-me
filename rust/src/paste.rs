@@ -81,33 +81,123 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-/// Brings `target` back to the front if focus moved while you were talking.
-fn refocus(target: HWND) {
+/// The control with the keyboard focus inside a window (a text box, say). A few microseconds.
+pub fn focus_of(hwnd: HWND) -> HWND {
+    if hwnd.is_null() {
+        return std::ptr::null_mut();
+    }
     unsafe {
-        if target.is_null() || GetForegroundWindow() == target || IsWindow(target) == 0 {
-            return;
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, std::ptr::null_mut()), &mut info) != 0 {
+            info.hwndFocus
+        } else {
+            std::ptr::null_mut()
         }
-        // A synthetic Alt tap lets this process take the foreground (Windows' focus-stealing rule).
-        let alt = [key(VK_MENU, false), key(VK_MENU, true)];
-        SendInput(2, alt.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-        SetForegroundWindow(target);
-        std::thread::sleep(std::time::Duration::from_millis(30));
     }
 }
 
-pub fn paste_into(target: HWND, text: &str) {
-    if text.is_empty() {
-        return;
+fn until_foreground(hwnd: HWND, ms: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while unsafe { GetForegroundWindow() } != hwnd {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    refocus(target);
+    true
+}
+
+/// Brings a window back to the front, with the text box you were typing in focused again.
+/// Only used when you've moved to another window since you started talking. Same steps as the Python app.
+fn activate(hwnd: HWND, focus: HWND) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        // Windows lets only the app that got the last key press switch windows: this makes it us.
+        let mask = [key(0xE8, false), key(0xE8, true)];
+        SendInput(2, mask.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(hwnd);
+        if !until_foreground(hwnd, 150) {
+            // Second try: borrow the front window's input queue for a moment.
+            let me = GetCurrentThreadId();
+            let front = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+            let attached = front != 0 && front != me && AttachThreadInput(me, front, 1) != 0;
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if attached {
+                AttachThreadInput(me, front, 0);
+            }
+            if !until_foreground(hwnd, 300) {
+                return false;
+            }
+        }
+        if !focus.is_null() && focus != hwnd && IsWindow(focus) != 0 && focus_of(hwnd) != focus {
+            // Classic Windows text boxes are their own little windows: put the cursor back in the one you used.
+            let me = GetCurrentThreadId();
+            let target = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+            if target != 0 && AttachThreadInput(me, target, 1) != 0 {
+                SetFocus(focus);
+                AttachThreadInput(me, target, 0);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30)); // let the app settle before the paste lands
+        true
+    }
+}
+
+/// Waits (up to 1 s) until no modifier key is down, so Ctrl+V isn't read as Ctrl+Shift+V or Win+V.
+fn wait_for_modifiers_up() {
+    for _ in 0..100 {
+        let held = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|&vk| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0);
+        if !held {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Where the text went.
+pub enum Pasted {
+    /// Into the window you started in (it was still in front).
+    Here,
+    /// You'd moved on: switched back to paste, then returned you to where you were.
+    WentBack,
+    /// The window you started in is gone: the text is on the clipboard only.
+    WindowGone,
+}
+
+/// Returns where the text went and when Ctrl+V was sent (None if it wasn't).
+pub fn paste_into(target: HWND, focus: HWND, text: &str) -> (Pasted, Option<std::time::Instant>) {
+    if text.is_empty() {
+        return (Pasted::Here, None);
+    }
+    wait_for_modifiers_up();
+    let mut back: HWND = std::ptr::null_mut();
+    let now = unsafe { GetForegroundWindow() };
+    if !target.is_null() && now != target {
+        if !activate(target, focus) {
+            set_text(text);
+            return (Pasted::WindowGone, None);
+        }
+        back = now;
+    }
     let old = get_text();
     if !set_text(text) {
-        eprintln!("clipboard busy; text not pasted: {text}");
-        return;
+        eprintln!("clipboard busy; text not pasted");
+        return (Pasted::Here, None);
     }
     std::thread::sleep(std::time::Duration::from_millis(20));
     let ctrl_v = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
     unsafe { SendInput(4, ctrl_v.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    let sent = Some(std::time::Instant::now());
     std::thread::sleep(std::time::Duration::from_millis(250)); // let the app read it before we restore
     match old {
         Some(prev) => {
@@ -122,4 +212,9 @@ pub fn paste_into(target: HWND, text: &str) {
             }
         }
     }
+    if !back.is_null() && unsafe { IsWindow(back) } != 0 {
+        activate(back, std::ptr::null_mut()); // and back to what you were doing
+        return (Pasted::WentBack, sent);
+    }
+    (Pasted::Here, sent)
 }

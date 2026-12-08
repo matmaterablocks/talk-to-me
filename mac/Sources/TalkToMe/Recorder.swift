@@ -120,6 +120,20 @@ final class Recorder {
         return take
     }
 
+    /// The take from position `from` up to `to` (or what's been heard so far), while it's still going.
+    func segment(from: Int, to: Int? = nil) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        let end = min(to ?? take.count, take.count)
+        return Array(take[min(from, end)..<end])
+    }
+
+    /// The last `seconds` of the take, not earlier than position `from`.
+    func recent(from: Int, seconds: Double) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        let start = max(from, take.count - Int(seconds * Double(AudioMath.sampleRate)))
+        return Array(take[min(start, take.count)...])
+    }
+
     /// End the take and return its audio.
     func end() -> [Float] {
         lock.lock()

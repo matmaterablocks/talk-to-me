@@ -67,12 +67,21 @@ fn main() {
 
         // Keeps the GPU clocked up while you hold the keys (see stt::Transcriber::warmer).
         let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let warmer_thread = fast.warmer().filter(|_| cfg.use_gpu).map(|mut w| {
+        // `pulsing` is held during each pass so a take never starts while one is still on the GPU.
+        let pulsing = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let warmer_thread = fast.warmer().filter(|_| cfg.use_gpu && cfg.keep_gpu_awake).map(|mut w| {
             let holding = holding.clone();
+            let pulsing = pulsing.clone();
             std::thread::spawn(move || loop {
                 std::thread::park();
                 while holding.load(std::sync::atomic::Ordering::Relaxed) {
-                    w.pulse();
+                    {
+                        let _busy = pulsing.lock().unwrap();
+                        if !holding.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        w.pulse();
+                    }
                     std::thread::sleep(Duration::from_millis(100));
                 }
             })
@@ -144,6 +153,7 @@ fn main() {
                         continue;
                     }
                     ui::show("\u{25CF}  Transcribing", ui::BLUE);
+                    drop(pulsing.lock().unwrap()); // wait out a warm-up pass still on the GPU
                     let t = Instant::now();
                     let use_accurate = pick_accurate(&cfg, has_accurate, audio.len());
                     let engine = match (use_accurate, accurate.as_mut()) {

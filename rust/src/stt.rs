@@ -51,8 +51,7 @@ impl Transcriber {
         if !GPU_BUILD {
             return None;
         }
-        let mut state = self.ctx.create_state().ok()?;
-        state.pcm_to_mel(&vec![0.0; crate::audio::WHISPER_RATE as usize], 1).ok()?;
+        let state = self.ctx.create_state().ok()?;
         Some(Warmer { state })
     }
 
@@ -109,8 +108,23 @@ pub struct Warmer {
 
 #[cfg(feature = "whisper")]
 impl Warmer {
+    /// A deliberately tiny pass (2 s window, 1 token, ~tens of ms): enough to keep the GPU clocked
+    /// up without slowing the real transcription that follows when you let go.
     pub fn pulse(&mut self) {
-        let _ = self.state.encode(0, 1);
+        use whisper_rs::{FullParams, SamplingStrategy};
+        let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        p.set_n_threads(1);
+        p.set_audio_ctx(100);
+        p.set_max_tokens(1);
+        p.set_single_segment(true);
+        p.set_no_timestamps(true);
+        p.set_no_context(true);
+        p.set_temperature_inc(0.0);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_special(false);
+        p.set_print_timestamps(false);
+        let _ = self.state.full(p, &[0.0; 17_600]);
     }
 }
 

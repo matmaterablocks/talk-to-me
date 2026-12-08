@@ -599,7 +599,36 @@ fn remove_tray() {
     }
 }
 
+const WM_QUIT_FOR_NEW_COPY: u32 = WM_APP + 4;
+
+/// Holds the "one copy" lock for the life of the process. If a copy is already running, asks it to quit
+/// (it removes its tray icon and exits) and waits up to 5 s. False if it didn't.
+pub fn take_over_from_running_copy() -> bool {
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    unsafe {
+        let name = wide("Local\\TalkToMe-rs");
+        let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if m.is_null() {
+            return true; // can't tell; carry on
+        }
+        let got = |ms| matches!(WaitForSingleObject(m, ms), WAIT_OBJECT_0 | WAIT_ABANDONED);
+        if got(0) {
+            return true;
+        }
+        let class = wide("TalkToMeTray");
+        let other = FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), class.as_ptr(), std::ptr::null());
+        if !other.is_null() {
+            PostMessageW(other, WM_QUIT_FOR_NEW_COPY, 0, 0);
+        }
+        got(5000)
+    }
+}
+
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_QUIT_FOR_NEW_COPY {
+        remove_tray();
+        std::process::exit(0);
+    }
     if msg == WM_TRAY {
         let ev = (lp & 0xffff) as u32;
         if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {

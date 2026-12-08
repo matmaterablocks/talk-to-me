@@ -71,6 +71,11 @@ fn main() {
     if args.first().map(String::as_str) == Some("--bench") {
         std::process::exit(bench::run(&args[1..]));
     }
+    // One copy at a time: starting it again (the desktop icon) restarts it, like the Python app.
+    if !ui::take_over_from_running_copy() {
+        log::note("another copy didn't quit within 5 s; exiting");
+        std::process::exit(1);
+    }
 
     let double_tap = config::load().double_tap_handsfree;
     let (tx, rx) = std::sync::mpsc::channel();

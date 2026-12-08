@@ -44,7 +44,18 @@ small.en: 0.74 / 0.82 / 1.10. Turbo q8_0 ≈ q5_0 (0.71 s on 5.7 s), so Accurate
 tiny passes on the *take's own* model state (Fast, or Accurate once the hold passes the adaptive cutoff) and through
 the release tail: a laptop GPU idles at ~300 MHz, and a separate warm-up state only won back part of the loss.
 
-The first Vulkan build was slow and repeated words; re-test with the fixes.
+**12/8 Vulkan retest: fastest backend on the T1200.** The first Vulkan build ran on the laptop's Intel UHD
+(Vulkan device 0) instead of the NVIDIA card; that was the "slow and repeated words" result. On the T1200
+(device 1), trimmed, same clips 2.7 / 5.7 / 17.8 s:
+
+| Model | Vulkan | CUDA | Python (CTranslate2, CUDA) |
+|---|---|---|---|
+| small.en q8_0 (Fast) | **0.09 / 0.13 / 0.35 s** | 0.15 / 0.24 / 0.93 s | 0.74 / 0.82 / 1.10 s |
+| large-v3-turbo q5_0 (Accurate) | **0.25 / 0.28 / 0.62 s** | 0.67 / 1.32 / 2.96 s | 3.09 / 3.14 / 3.33 s |
+
+Same text as CUDA. After 3 s idle the GPU clocks down (small.en 5.7 s: 0.41 s; turbo 0.44 s); keep-awake pulses on
+the take's own state bring it back to 0.13 / 0.28 s. Vulkan needs no extra DLLs (no 0.5 GB cuBLAS) and runs on any
+GPU, so it may replace the CUDA build. `gpu_device` now defaults to -1 = the dedicated card.
 
 Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as today), Vulkan 57 MB (no extra DLLs).
 

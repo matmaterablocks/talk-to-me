@@ -63,6 +63,10 @@ pub fn run(args: &[String]) -> i32 {
     println!("{model} [{backend}] loaded + warmed in {:.2} s", t.elapsed().as_secs_f32());
     #[cfg(feature = "whisper")]
     println!("{}", whisper_rs::print_system_info());
+    // TTM_BENCH_IDLE=1 also times takes after the GPU has idled, like real use (with and without
+    // the keep-awake pulses that run while the keys are held).
+    let idle = std::env::var("TTM_BENCH_IDLE").is_ok();
+    let mut warmer = if idle { stt.warmer() } else { None };
     for clip in clips {
         let audio = match read_wav(clip) {
             Ok(a) => a,
@@ -90,6 +94,38 @@ pub fn run(args: &[String]) -> i32 {
                 rest[0],
                 text.chars().take(70).collect::<String>()
             );
+            if trim {
+                println!("        first run {:.3} s", times[0]);
+            }
+        }
+        stt.trim = true;
+        if idle {
+            for pulse in [false, true] {
+                if pulse && warmer.is_none() {
+                    continue;
+                }
+                let mut times = Vec::new();
+                for _ in 0..4 {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    if let (true, Some(w)) = (pulse, warmer.as_mut()) {
+                        let held = Instant::now();
+                        while held.elapsed().as_millis() < 1500 {
+                            w.pulse();
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                    }
+                    let t = Instant::now();
+                    let _ = stt.transcribe(&audio);
+                    times.push(t.elapsed().as_secs_f64());
+                }
+                times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                println!(
+                    "        after 3 s idle{}: median {:.3} s  min {:.3} s",
+                    if pulse { " + 1.5 s keep-awake" } else { "" },
+                    times[times.len() / 2],
+                    times[0]
+                );
+            }
         }
     }
     0

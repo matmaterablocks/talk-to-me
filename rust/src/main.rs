@@ -70,6 +70,7 @@ fn main() {
         let keep_awake = cfg.use_gpu && cfg.keep_gpu_awake && stt::GPU_BUILD;
         let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
         let mut held_since: Option<Instant> = None;
+        let mut shown_secs = 0u64;
 
         let has_accurate = accurate.is_some();
         let fast_now = move |cfg: &config::Config| cfg.mode == "fast" || !has_accurate;
@@ -80,6 +81,14 @@ fn main() {
             ui::set_tray_tip(if fast { "Talk To Me \u{2014} Fast" } else { "Talk To Me \u{2014} Accurate" });
         };
         publish(&cfg);
+        // "Listening", plus whole seconds held when the timer is on.
+        let listening_label = move |cfg: &config::Config, secs: Option<u64>| {
+            let icon = if fast_now(cfg) { "\u{26A1}" } else { "\u{25CF}" };
+            match secs {
+                Some(s) => format!("{icon}  Listening  {s} s"),
+                None => format!("{icon}  Listening"),
+            }
+        };
         let mut target = 0usize;
         let mut cancelled = false;
         let switch = |cfg: &mut config::Config, fast: bool| {
@@ -91,13 +100,22 @@ fn main() {
         };
         loop {
             let ev = match held_since {
-                Some(since) if keep_awake => match rx.recv_timeout(gap) {
+                Some(since) if keep_awake || cfg.show_timer => match rx
+                    .recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) })
+                {
                     Ok(ev) => ev,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
-                        match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
-                            (true, Some(a)) => a.pulse(),
-                            _ => fast.pulse(),
+                        let secs = since.elapsed().as_secs();
+                        if cfg.show_timer && secs != shown_secs {
+                            shown_secs = secs;
+                            ui::show(&listening_label(&cfg, Some(secs)), ui::CORAL);
+                        }
+                        if keep_awake {
+                            let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
+                            match (pick_accurate(&cfg, has_accurate, samples), accurate.as_mut()) {
+                                (true, Some(a)) => a.pulse(),
+                                _ => fast.pulse(),
+                            }
                         }
                         continue;
                     }
@@ -114,7 +132,8 @@ fn main() {
                     cancelled = false;
                     mic.start();
                     held_since = Some(Instant::now());
-                    ui::show(if fast_now(&cfg) { "\u{26A1}  Listening" } else { "\u{25CF}  Listening" }, ui::CORAL);
+                    shown_secs = 0;
+                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0)), ui::CORAL);
                 }
                 hotkey::Event::Toggle => {
                     cancelled = true;

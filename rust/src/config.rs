@@ -34,6 +34,8 @@ pub struct Config {
     pub keep_gpu_awake: bool,
     /// Pause between keep-awake passes while the keys are held (lower = GPU stays clocked higher).
     pub keep_awake_gap_ms: u64,
+    /// Seconds counter in the Listening pill while you talk (testing aid, off by default).
+    pub show_timer: bool,
     /// Which GPU to use when there are several (0 = first; Vulkan lists discrete GPUs before built-in ones).
     pub gpu_device: i32,
     /// whisper.cpp flash attention on the GPU (usually faster).
@@ -59,6 +61,7 @@ impl Default for Config {
             gpu_device: 0,
             keep_gpu_awake: true,
             keep_awake_gap_ms: 20,
+            show_timer: false,
             trim_encoder: true,
             initial_prompt: String::new(),
         }

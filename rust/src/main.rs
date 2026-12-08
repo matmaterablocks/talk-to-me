@@ -1,6 +1,6 @@
 //! Talk To Me (Rust). Hold Ctrl+Win, speak, release: the words are pasted where you were typing.
 //!
-//! Core loop only, see docs/RUST-PORT.md for what's still to port.
+//! See docs/RUST-PORT.md for how it compares with the Python app it replaces.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -8,6 +8,7 @@ mod audio;
 mod bench;
 mod config;
 mod log;
+mod migrate;
 mod stt;
 mod text;
 
@@ -18,11 +19,19 @@ mod fixword;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
+mod models;
+#[cfg(windows)]
+mod net;
+#[cfg(windows)]
 mod paste;
+#[cfg(windows)]
+mod policy;
 #[cfg(windows)]
 mod scratch;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod update;
 
 /// The end of `text`, at most `max` characters, starting at a word ("…" in front when cut).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -65,8 +74,13 @@ fn new_click(was: &mut [bool; 3]) -> bool {
     clicked
 }
 
+/// Whether the Accurate model is loaded (it can arrive after start, once downloaded).
+#[cfg(windows)]
+static HAS_ACCURATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(windows)]
 fn main() {
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,35 +88,114 @@ fn main() {
         std::process::exit(bench::run(&args[1..]));
     }
     crashlog::install();
-    // One copy at a time: starting it again (the desktop icon) restarts it, like the Python app.
+    // One copy at a time: opening it again (the desktop icon) restarts it, like the Python app.
     if std::env::var_os("TTM_NO_MUTEX").is_none() && !ui::take_over_from_running_copy() {
-        log::note("another copy didn't quit within 5 s; exiting");
+        log::note("another copy didn't close within 8 s; exiting");
         std::process::exit(1);
     }
+    // First start after the Python app: bring its settings along (writes the settings file).
+    if config::is_new() {
+        migrate::run();
+    }
 
-    let double_tap = config::load().double_tap_handsfree;
+    let first_cfg = config::load();
+    let double_tap = first_cfg.double_tap_handsfree;
+    update::AUTO.store(first_cfg.auto_update, std::sync::atomic::Ordering::Relaxed);
+    update::start(first_cfg.update_repo.clone());
     let (tx, rx) = std::sync::mpsc::channel();
+    let tx_models = tx.clone();
     // Models load here while the tray icon and pill come up on the main thread.
     std::thread::spawn(move || {
-        let mut cfg = config::load();
-        log::note(&format!("Talk To Me (Rust) {} starting", env!("CARGO_PKG_VERSION")));
-        ui::show("Loading speech model...", ui::AMBER);
-        let load = |cfg: &config::Config, path: &std::path::Path| {
+        let mut cfg = first_cfg;
+        log::note(&format!("Talk To Me (Rust) {} starting", update::VERSION));
+        // A dedicated graphics card runs both models; without one everything runs on the CPU through Fast
+        // (Accurate's big model takes several seconds a take on a CPU).
+        let gpu = stt::GPU_BUILD && cfg.use_gpu && (cfg.gpu_device >= 0 || stt::has_dedicated_gpu());
+        let mut run_cfg = cfg.clone();
+        run_cfg.use_gpu = gpu;
+        log::note(if gpu { "using the graphics card" } else { "no graphics card in use: CPU, Fast only" });
+        let load = |c: &config::Config, path: &std::path::Path| {
             let t = Instant::now();
-            let r = stt::Transcriber::load(cfg, path);
+            let r = stt::Transcriber::load(c, path);
             match &r {
                 Ok(_) => log::note(&format!("loaded {} in {:.2} s", path.display(), t.elapsed().as_secs_f32())),
                 Err(e) => log::note(e),
             }
             r.ok()
         };
-        let Some(mut fast) = load(&cfg, &cfg.fast_model) else {
-            ui::show("Talk To Me: speech model missing (see settings file)", ui::AMBER);
+        // Fast is needed before anything works: fetch it now (first start), showing progress in the pill.
+        let mut attempt = 0u32;
+        loop {
+            let mut status = |s: &str| ui::show(&format!("\u{2B07}  {s}"), ui::AMBER);
+            match models::ensure(&models::FAST, &cfg.fast_model, &mut status, &|| false) {
+                Ok(()) => break,
+                Err(e) => {
+                    log::note(&e);
+                    attempt += 1;
+                    let wait = 30 * attempt.min(10) as u64;
+                    ui::show(
+                        &format!("Talk To Me: couldn't get the speech model. Trying again in {wait} s"),
+                        ui::AMBER,
+                    );
+                    std::thread::sleep(Duration::from_secs(wait));
+                }
+            }
+        }
+        ui::show("Loading speech model...", ui::AMBER);
+        let Some(mut fast) = load(&run_cfg, &cfg.fast_model) else {
+            ui::show("Talk To Me: speech model didn't load (see the log)", ui::AMBER);
             std::thread::sleep(Duration::from_secs(8));
             std::process::exit(1)
         };
-        // Accurate is optional: without its file, everything goes through Fast.
-        let mut accurate = if cfg.accurate_model.exists() { load(&cfg, &cfg.accurate_model) } else { None };
+        // Accurate: loaded now if it's here, otherwise fetched in the background (Fast handles every take
+        // until it arrives).
+        let accurate_path = cfg.accurate_model.clone();
+        let mut accurate = None;
+        if gpu {
+            if accurate_path.file_name().and_then(|n| n.to_str()) != Some(models::ACCURATE.file)
+                || models::present(&models::ACCURATE, &accurate_path)
+            {
+                accurate = if accurate_path.is_file() { load(&run_cfg, &accurate_path) } else { None };
+            } else {
+                *ui::ACCURATE_NOTE.lock().unwrap() = "downloading".into();
+                let path = accurate_path.clone();
+                let tx = tx_models.clone();
+                std::thread::spawn(move || {
+                    let mut attempt = 0u32;
+                    loop {
+                        let mut status = |s: &str| {
+                            if let Some(pct) = s.split(": ").nth(1).and_then(|p| p.split('%').next()) {
+                                *ui::ACCURATE_NOTE.lock().unwrap() = format!("downloading {pct}%");
+                            }
+                        };
+                        match models::ensure(&models::ACCURATE, &path, &mut status, &|| false) {
+                            Ok(()) => {
+                                let _ = tx.send(hotkey::Event::AccurateReady);
+                                return;
+                            }
+                            Err(e) => {
+                                log::note(&e);
+                                *ui::ACCURATE_NOTE.lock().unwrap() = "couldn't download, retrying".into();
+                                attempt += 1;
+                                std::thread::sleep(Duration::from_secs(60 * attempt.min(30) as u64));
+                            }
+                        }
+                    }
+                });
+            }
+        } else {
+            *ui::ACCURATE_NOTE.lock().unwrap() = "needs a graphics card".into();
+        }
+        let mut accurate_pending = false;
+        // The Python app's own models (~2 GB) aren't needed once this app's are in place.
+        let cleanup_python_models = || {
+            if !config::path().ends_with("config.json") {
+                migrate::remove_python_models(&config::models_dir());
+            }
+        };
+        if !gpu || accurate.is_some() {
+            cleanup_python_models();
+        }
         // words.txt / fixes.txt next to the settings file (re-read when they change; a stat call per take).
         let lists = text::LISTS.get_or_init(|| text::PersonalLists::new(&config::app_dir(), cfg.max_hint_chars));
         let text_options = |cfg: &config::Config| text::TextOptions {
@@ -126,7 +219,7 @@ fn main() {
 
         // Keeps the GPU clocked up while you hold the keys: the worker itself runs tiny passes on the
         // model the take will most likely use, between events (see stt::Transcriber::pulse).
-        let keep_awake = cfg.use_gpu && cfg.keep_gpu_awake && stt::GPU_BUILD;
+        let keep_awake = gpu && cfg.keep_gpu_awake;
         let gap = Duration::from_millis(cfg.keep_awake_gap_ms);
         let mut held_since: Option<Instant> = None;
         let mut shown_secs = 0u64;
@@ -137,8 +230,8 @@ fn main() {
         let mut buttons = [false; 3];
         let limit = Duration::from_secs_f32(cfg.tap_limit_minutes.max(0.5) * 60.0);
 
-        let has_accurate = accurate.is_some();
-        let fast_now = move |cfg: &config::Config| cfg.mode == "fast" || !has_accurate;
+        HAS_ACCURATE.store(accurate.is_some(), Ordering::Relaxed);
+        let fast_now = |cfg: &config::Config| cfg.mode == "fast" || !HAS_ACCURATE.load(Ordering::Relaxed);
         // Tray checkmarks + hover text follow the current mode.
         let publish = move |cfg: &config::Config| {
             let fast = fast_now(cfg);
@@ -146,7 +239,7 @@ fn main() {
             *status = ui::Status {
                 fast,
                 full_accurate: cfg.full_accurate,
-                has_accurate,
+                has_accurate: HAS_ACCURATE.load(Ordering::Relaxed),
                 double_tap: cfg.double_tap_handsfree,
                 same_window: cfg.paste_only_same_window,
                 live_preview: cfg.live_preview,
@@ -155,7 +248,9 @@ fn main() {
                 auto_lists: cfg.auto_numbered_lists,
                 // Paused lives on the hook thread; keep whatever it last set.
                 paused: status.paused,
+                auto_update: cfg.auto_update,
             };
+            update::AUTO.store(cfg.auto_update, Ordering::Relaxed);
             let paused = status.paused;
             drop(status);
             ui::set_tray_tip(if paused {
@@ -205,6 +300,25 @@ fn main() {
             ui::flash(label, ui::CORAL, 1200);
         };
         loop {
+            if held_since.is_none() {
+                update::BUSY.store(false, Ordering::Relaxed);
+                if accurate_pending {
+                    // Accurate arrived during a take; load it now that you've finished.
+                    accurate_pending = false;
+                    ui::show("Loading the Accurate model...", ui::AMBER);
+                    accurate = load(&run_cfg, &accurate_path);
+                    ui::hide();
+                    if accurate.is_some() {
+                        ui::ACCURATE_NOTE.lock().unwrap().clear();
+                        HAS_ACCURATE.store(true, Ordering::Relaxed);
+                        publish(&cfg);
+                        if cfg.mode == "accurate" {
+                            ui::flash("\u{25CF}  Accurate is ready", ui::CORAL, 2000);
+                        }
+                        cleanup_python_models();
+                    }
+                }
+            }
             let ev = match held_since {
                 Some(since) => {
                     match rx.recv_timeout(if keep_awake { gap } else { Duration::from_millis(100) }) {
@@ -239,7 +353,7 @@ fn main() {
                                 }
                             }
                             let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
-                            let use_accurate = pick_accurate(&cfg, has_accurate, samples);
+                            let use_accurate = pick_accurate(&cfg, accurate.is_some(), samples);
                             // A long take: once 20 s are waiting, transcribe up to the next pause now, so
                             // only the last part is left when you let go (each pass costs about the same).
                             let cut = if !cancelled && last_cut_check.elapsed() >= Duration::from_millis(250) {
@@ -318,7 +432,11 @@ fn main() {
                 },
             };
             match ev {
+                hotkey::Event::AccurateReady => accurate_pending = true,
+                hotkey::Event::CheckUpdates => update::check(cfg.update_repo.clone(), true),
                 hotkey::Event::Start { target: hwnd, focus } => {
+                    update::BUSY.store(true, Ordering::Relaxed);
+                    update::mark_take();
                     target = hwnd;
                     target_focus = focus;
                     cancelled = false;
@@ -368,6 +486,7 @@ fn main() {
                         VoiceFormatting => &mut cfg.voice_formatting,
                         VoicePunctuation => &mut cfg.voice_punctuation,
                         AutoLists => &mut cfg.auto_numbered_lists,
+                        AutoUpdate => &mut cfg.auto_update,
                     };
                     *flag = !*flag;
                     config::save(&cfg);
@@ -394,7 +513,7 @@ fn main() {
                     // The GPU stays busy through the tail too, so its clocks haven't dropped when the take starts.
                     let held = since.elapsed().as_secs_f32();
                     let likely_accurate =
-                        pick_accurate(&cfg, has_accurate, (held * audio::WHISPER_RATE as f32) as usize);
+                        pick_accurate(&cfg, accurate.is_some(), (held * audio::WHISPER_RATE as f32) as usize);
                     let mut wait = |until: Instant| {
                         while Instant::now() < until {
                             if keep_awake {
@@ -427,7 +546,7 @@ fn main() {
                     }
                     ui::show("\u{25CF}  Transcribing", ui::BLUE);
                     let t = Instant::now();
-                    let use_accurate = pick_accurate(&cfg, has_accurate, total);
+                    let use_accurate = pick_accurate(&cfg, accurate.is_some(), total);
                     let engine = match (use_accurate, accurate.as_mut()) {
                         (true, Some(a)) => a,
                         _ => &mut fast,

@@ -1,5 +1,6 @@
-//! Settings, read from `%APPDATA%\TalkToMe-rs\config.json` (created with defaults on first run).
-//! Kept separate from the Python app's config so the two never fight while both exist.
+//! Settings, read from `%LOCALAPPDATA%\TalkToMe\settings.json` (created on first run: from the Python app's
+//! config.json in the same folder when there is one, see migrate.rs, else with defaults).
+//! The Python app used config.json there with other keys, so the Rust app has its own file name.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -67,6 +68,11 @@ pub struct Config {
     pub flash_attn: bool,
     /// Words that help Whisper spell names (same idea as words.txt in the Python app).
     pub initial_prompt: String,
+    /// Install updates by themselves once the app is idle. Off: the app still checks, then asks in the tray.
+    /// New installs start with it off; people moving over from the Python app keep their choice.
+    pub auto_update: bool,
+    /// Where updates come from: a GitHub repo ("owner/name"). The UpdateSource policy overrides it.
+    pub update_repo: String,
 }
 
 impl Default for Config {
@@ -102,27 +108,49 @@ impl Default for Config {
             live_preview_after_seconds: 20.0,
             trim_encoder: true,
             initial_prompt: String::new(),
+            auto_update: false,
+            update_repo: "matmaterablocks/talk-to-me".into(),
         }
     }
 }
 
-/// Where config.json lives: next to TalkToMe.exe when one is there (a portable copy you can
-/// try without installing), otherwise %APPDATA%\TalkToMe-rs.
+/// The folder with settings, word lists, log and speech models: next to TalkToMe.exe when a config.json is
+/// there (a portable copy you can try without installing), otherwise %LOCALAPPDATA%\TalkToMe, the same
+/// folder the Python app used, so word lists, fixes and voice-training clips stay where they were.
 pub fn app_dir() -> PathBuf {
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) {
-        if dir.join("config.json").is_file() {
-            return dir;
-        }
+    if let Some(dir) = portable_dir() {
+        return dir;
     }
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("TalkToMe-rs")
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("TalkToMe")
+}
+
+fn portable_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    dir.join("config.json").is_file().then_some(dir)
+}
+
+/// settings.json, or config.json in a portable copy.
+pub fn path() -> PathBuf {
+    match portable_dir() {
+        Some(dir) => dir.join("config.json"),
+        None => app_dir().join("settings.json"),
+    }
+}
+
+pub fn models_dir() -> PathBuf {
+    app_dir().join("models")
+}
+
+/// True the first time the app runs for this user (no settings file yet).
+pub fn is_new() -> bool {
+    !path().is_file()
 }
 
 pub fn load() -> Config {
-    let path = app_dir().join("config.json");
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path()) {
         Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
-            crate::log::note(&format!("config.json unreadable ({e}); using defaults"));
+            crate::log::note(&format!("{} unreadable ({e}); using defaults", path().display()));
             Config::default()
         }),
         Err(_) => {
@@ -135,5 +163,5 @@ pub fn load() -> Config {
 
 pub fn save(cfg: &Config) {
     let _ = std::fs::create_dir_all(app_dir());
-    let _ = std::fs::write(app_dir().join("config.json"), serde_json::to_string_pretty(cfg).unwrap());
+    let _ = std::fs::write(path(), serde_json::to_string_pretty(cfg).unwrap());
 }

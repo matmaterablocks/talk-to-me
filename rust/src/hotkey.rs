@@ -33,6 +33,10 @@ pub enum Event {
     Flip(crate::ui::Setting),
     /// Alt with Ctrl+Win: this take goes to the scratchpad.
     ToScratch,
+    /// Tray: Check for updates.
+    CheckUpdates,
+    /// The Accurate model finished downloading: load it (after the take, if one is going).
+    AccurateReady,
 }
 
 static TX: OnceLock<Sender<Event>> = OnceLock::new();

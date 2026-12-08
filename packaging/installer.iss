@@ -1,25 +1,24 @@
-; Talk To Me installer (Inno Setup 6). Built by .github/workflows/build-windows.yml:
-;   iscc /DAppVersion=1.0.5 packaging\installer.iss            -> dist\TalkToMe-Setup.exe  (full, with GPU libraries)
-;   iscc /DAppVersion=1.0.5 /DNoCuda packaging\installer.iss   -> dist\TalkToMe-Update.exe (used by the app's updater)
+; Talk To Me installer (Inno Setup 6), for the Rust app (2.0 and later). Built by .github/workflows/build-rust.yml:
+;   iscc /DAppVersion=2.0.0 packaging\installer.iss   -> dist\TalkToMe-Setup.exe
+; The same file is published as TalkToMe-Update.exe: that's what installed copies (this app, and the Python app
+; it replaces) download and run silently to update themselves.
 ;
-; Per-user by default: installs into %LOCALAPPDATA%\Programs\TalkToMe with no admin rights and no UAC prompt.
+; It installs over the Python app (same AppId, same folder, same TalkToMe.exe name and shortcuts), removes the
+; Python program files, and leaves each user's data in %LOCALAPPDATA%\TalkToMe, where the app picks up the old
+; settings, word list and fixes on first start.
+;
+; Per-user by default: %LOCALAPPDATA%\Programs\TalkToMe, no admin rights, no UAC prompt.
 ; IT can install for all users instead with /ALLUSERS (Program Files; the app then leaves updates to IT).
 ; Silent: TalkToMe-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART [/TASKS="startup"] [/LAUNCH]
-; Nothing here runs PowerShell, Python, pip or a script host.
+; Offline: put a "models" folder holding ggml-small.en-q8_0.bin (and ggml-large-v3-turbo-q5_0.bin) next to
+; TalkToMe-Setup.exe and it's copied in, so the app never downloads speech models.
+; Nothing here runs PowerShell, Python, or a script host.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist\TalkToMe"
-#endif
-#ifndef CudaDir
-  #define CudaDir "..\build\cuda"
-#endif
-#ifdef NoCuda
-  #define OutName "TalkToMe-Update"
-#else
-  #define OutName "TalkToMe-Setup"
+  #define SourceDir "..\dist\app"
 #endif
 
 [Setup]
@@ -41,7 +40,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename={#OutName}
+OutputBaseFilename=TalkToMe-Setup
 SetupIconFile=..\talktome.ico
 UninstallDisplayIcon={app}\TalkToMe.exe
 UninstallDisplayName=Talk To Me
@@ -56,22 +55,27 @@ Name: "startup"; Description: "Start Talk To Me when I sign in"
 Name: "desktopicon"; Description: "Add a Desktop shortcut"
 
 [InstallDelete]
-; Start each version from a clean program folder (the GPU libraries in "cuda" are kept).
+; The Python app's program files (about 1 GB with the NVIDIA libraries). Its settings, word lists and voice
+; training clips are in %LOCALAPPDATA%\TalkToMe and stay; its speech models there are removed by the app once
+; the new ones are in place.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\cuda"
+Type: filesandordirs; Name: "{app}\previous-version"
+Type: files; Name: "{app}\components.txt"
+Type: files; Name: "{app}\VERSION"
 ; Shortcuts left by the older script-based install (%USERPROFILE%\TalkToMe); recreated below if chosen.
 Type: files; Name: "{userstartup}\Talk To Me.lnk"
 Type: files; Name: "{userdesktop}\Talk To Me.lnk"
 Type: files; Name: "{userprograms}\Talk To Me.lnk"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifndef NoCuda
-; NVIDIA cuBLAS and cuDNN, only on computers with an NVIDIA driver.
-Source: "{#CudaDir}\*"; DestDir: "{app}\cuda"; Flags: ignoreversion; Check: HasNvidiaDriver
-#endif
-; Offline install: a "models" folder placed next to TalkToMe-Setup.exe is copied to the user's model folder,
-; so the app never needs to download speech models.
-Source: "{src}\models\*"; DestDir: "{localappdata}\TalkToMe\models"; Flags: external recursesubdirs createallsubdirs skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall
+; Vulkan runs on any graphics card (NVIDIA, AMD, Intel) through its normal driver, which brings vulkan-1.dll.
+; A PC without it (no graphics driver, some virtual machines) gets the CPU build, which the Vulkan one can't
+; fall back to because Windows wouldn't start it.
+Source: "{#SourceDir}\vulkan\TalkToMe.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: HasVulkan
+Source: "{#SourceDir}\cpu\TalkToMe.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not HasVulkan
+; Offline install: speech models placed next to TalkToMe-Setup.exe.
+Source: "{src}\models\ggml-*.bin"; DestDir: "{localappdata}\TalkToMe\models"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\Talk To Me"; Filename: "{app}\TalkToMe.exe"; Comment: "Start or restart Talk To Me (push-to-talk dictation)"
@@ -88,6 +92,7 @@ Type: dirifempty; Name: "{app}"
 
 [Code]
 const
+  { The same names in the Rust app and the Python app it replaces, so either one is closed. }
   MutexName = 'Global\TalkToMe_single_instance';
   QuitEventName = 'Global\TalkToMe_quit';
 
@@ -98,9 +103,9 @@ function SetEvent(Handle: THandle): Boolean;
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function HasNvidiaDriver: Boolean;
+function HasVulkan: Boolean;
 begin
-  Result := FileExists(ExpandConstant('{sys}\nvcuda.dll'));
+  Result := FileExists(ExpandConstant('{sys}\vulkan-1.dll'));
 end;
 
 function HasSwitch(Name: String): Boolean;
@@ -155,7 +160,7 @@ begin
   if not DirExists(Data) then Exit;
   if UninstallSilent then begin
     if HasSwitch('PURGE') then DelTree(Data, True, True, True);
-  end else if MsgBox('Also delete your Talk To Me settings, word lists, voice-training clips and downloaded speech models?'
+  end else if MsgBox('Also delete your Talk To Me settings, word lists and downloaded speech models?'
                      + #13#10#13#10 + Data, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     DelTree(Data, True, True, True);
 end;

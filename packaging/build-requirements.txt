@@ -1,4 +1,0 @@
-# Packages used to build TalkToMe.exe (on a GitHub Windows runner). The exact versions that went into
-# each build are listed in components.txt, which the installer puts next to TalkToMe.exe.
--r ../requirements.txt
-pyinstaller>=6.10

@@ -64,6 +64,7 @@ pub struct Status {
     pub voice_punctuation: bool,
     pub auto_lists: bool,
     pub paused: bool,
+    pub auto_update: bool,
 }
 pub static STATUS: Mutex<Status> = Mutex::new(Status {
     fast: false,
@@ -76,7 +77,10 @@ pub static STATUS: Mutex<Status> = Mutex::new(Status {
     voice_punctuation: true,
     auto_lists: true,
     paused: false,
+    auto_update: false,
 });
+/// Why Accurate isn't there yet ("downloading 42%", "needs a graphics card"); empty once it is.
+pub static ACCURATE_NOTE: Mutex<String> = Mutex::new(String::new());
 
 /// Settings the tray flips on and off.
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +92,7 @@ pub enum Setting {
     VoiceFormatting,
     VoicePunctuation,
     AutoLists,
+    AutoUpdate,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -423,6 +428,9 @@ const CMD_EDIT_WORDS: usize = 14;
 const CMD_EDIT_FIXES: usize = 15;
 const CMD_PAUSED: usize = 16;
 const CMD_LIVE_PREVIEW: usize = 18;
+const CMD_CHECK_UPDATES: usize = 19;
+const CMD_INSTALL_UPDATE: usize = 20;
+const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
 
 /// What you can say (same list as the Python app's tray).
@@ -458,6 +466,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         voice_punctuation: true,
         auto_lists: true,
         paused: false,
+        auto_update: false,
     });
     // Same layout as the Python app: everyday items on top, tuning knobs under More settings.
     let m = CreatePopupMenu();
@@ -487,7 +496,13 @@ unsafe fn tray_menu(hwnd: HWND) {
     if st.double_tap {
         item(m, 0, "Double-tap Ctrl + Win: hands-free (any key pastes)", false, false);
     }
-    item(speed, CMD_ACCURATE, "Accurate (short phrases go through Fast)", !st.fast, st.has_accurate);
+    let note = ACCURATE_NOTE.lock().map(|n| n.clone()).unwrap_or_default();
+    let accurate_label = if st.has_accurate || note.is_empty() {
+        "Accurate (short phrases go through Fast)".to_string()
+    } else {
+        format!("Accurate ({note})")
+    };
+    item(speed, CMD_ACCURATE, &accurate_label, !st.fast, st.has_accurate);
     item(speed, CMD_FAST, "Fast", st.fast, true);
     submenu("Speed (Ctrl+Win+Shift)", speed);
     item(m, CMD_PAUSED, "Paused", st.paused, true);
@@ -512,10 +527,23 @@ unsafe fn tray_menu(hwnd: HWND) {
     item(more, CMD_SAME_WINDOW, "Paste back where I started talking", st.same_window, true);
     item(more, CMD_LIVE_PREVIEW, "Show words as I talk (takes over 20 s)", st.live_preview, true);
     separator(more);
+    let updates = crate::update::mode();
+    if updates > 0 {
+        item(more, CMD_CHECK_UPDATES, "Check for updates", false, true);
+    }
+    if updates > 1 {
+        item(more, CMD_AUTO_UPDATE, "Install updates automatically", st.auto_update, true);
+    }
+    separator(more);
     item(more, CMD_SETTINGS, "Edit settings file (restart to apply)", false, true);
     item(more, CMD_LOG, "Open log", false, true);
     submenu("More settings", more);
     separator(m);
+    let ready = crate::update::READY.lock().ok().and_then(|r| r.clone());
+    if let Some(v) = &ready {
+        item(m, CMD_INSTALL_UPDATE, &format!("Install update {v} (restarts Talk To Me)"), false, true);
+    }
+    item(m, 0, &format!("Talk To Me {}", crate::update::VERSION), false, false);
     item(m, CMD_QUIT, "Quit Talk To Me", false, true);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -533,6 +561,9 @@ unsafe fn tray_menu(hwnd: HWND) {
         }
         CMD_SAME_WINDOW => emit(Event::Flip(Setting::SameWindow)),
         CMD_LIVE_PREVIEW => emit(Event::Flip(Setting::LivePreview)),
+        CMD_AUTO_UPDATE => emit(Event::Flip(Setting::AutoUpdate)),
+        CMD_CHECK_UPDATES => emit(Event::CheckUpdates),
+        CMD_INSTALL_UPDATE => crate::update::install(),
         CMD_FORMATTING => emit(Event::Flip(Setting::VoiceFormatting)),
         CMD_PUNCTUATION => emit(Event::Flip(Setting::VoicePunctuation)),
         CMD_AUTO_LISTS => emit(Event::Flip(Setting::AutoLists)),
@@ -561,7 +592,7 @@ unsafe fn tray_menu(hwnd: HWND) {
             }
         }
         CMD_SCRATCH => crate::scratch::show(),
-        CMD_SETTINGS => open_path(&crate::config::app_dir().join("config.json")),
+        CMD_SETTINGS => open_path(&crate::config::path()),
         CMD_LOG => open_path(&crate::config::app_dir().join("talktome-rs.log")),
         CMD_QUIT => {
             remove_tray();
@@ -604,36 +635,68 @@ fn remove_tray() {
     }
 }
 
-const WM_QUIT_FOR_NEW_COPY: u32 = WM_APP + 4;
+/// Same names as the Python app, so a new install or update closes whichever one is running (the
+/// installer signals the event and waits for the mutex), and the two never run side by side.
+const MUTEX_NAME: &str = "Global\\TalkToMe_single_instance";
+const QUIT_EVENT_NAME: &str = "Global\\TalkToMe_quit";
 
-/// Holds the "one copy" lock for the life of the process. If a copy is already running, asks it to quit
-/// (it removes its tray icon and exits) and waits up to 5 s. False if it didn't.
+/// Removes the tray icon and ends the app.
+pub fn quit() -> ! {
+    remove_tray();
+    std::process::exit(0)
+}
+
+/// One copy at a time: if one is running (this app or the Python one), it's asked to close and this one
+/// takes over, like opening the app twice restarts it. Then waits (in a sleeping thread) for the next copy,
+/// or the installer, to ask this one to close. False if the old copy didn't close within 8 s.
 pub fn take_over_from_running_copy() -> bool {
-    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, ResetEvent, SetEvent, WaitForSingleObject,
+    };
     unsafe {
-        let name = wide("Local\\TalkToMe-rs");
-        let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-        if m.is_null() {
-            return true; // can't tell; carry on
+        let event = CreateEventW(std::ptr::null(), 0, 0, wide(QUIT_EVENT_NAME).as_ptr());
+        let try_lock = || {
+            let m = CreateMutexW(std::ptr::null(), 0, wide(MUTEX_NAME).as_ptr());
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(m);
+                return false;
+            }
+            !m.is_null() // kept open for the life of the process
+        };
+        if !try_lock() {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let mut got = false;
+            while !got && std::time::Instant::now() < until {
+                SetEvent(event); // again and again: a copy that is still starting can miss the first one
+                for _ in 0..10 {
+                    if try_lock() {
+                        got = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            if !got {
+                return false;
+            }
         }
-        let got = |ms| matches!(WaitForSingleObject(m, ms), WAIT_OBJECT_0 | WAIT_ABANDONED);
-        if got(0) {
+        if event.is_null() {
             return true;
         }
-        let class = wide("TalkToMeTray");
-        let other = FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), class.as_ptr(), std::ptr::null());
-        if !other.is_null() {
-            PostMessageW(other, WM_QUIT_FOR_NEW_COPY, 0, 0);
-        }
-        got(5000)
+        ResetEvent(event); // our own signal, if the old copy never picked it up
+        let event = event as usize;
+        std::thread::spawn(move || {
+            // Sleeps inside Windows until asked; costs nothing while you dictate.
+            if WaitForSingleObject(event as _, u32::MAX) == 0 {
+                crate::log::note("asked to close (the app was opened again, or an update is installing)");
+                quit();
+            }
+        });
+        true
     }
 }
 
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_QUIT_FOR_NEW_COPY {
-        remove_tray();
-        std::process::exit(0);
-    }
     if msg == WM_TRAY {
         let ev = (lp & 0xffff) as u32;
         if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {

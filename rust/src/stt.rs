@@ -210,6 +210,24 @@ impl Transcriber {
 /// gpu_device -1 (auto): the first dedicated graphics card, else the first GPU of any kind. whisper.cpp's own
 /// default is simply the first GPU, which on laptops with both is often the slow built-in one (Vulkan lists
 /// Intel UHD before the NVIDIA card on the test laptop: 0.78 s vs 0.09 s for the same short take).
+/// A graphics card worth using: a dedicated GPU (built-in graphics are often slower than the CPU for this,
+/// so those run on the CPU like the Python app did on PCs without NVIDIA). Only in GPU builds.
+#[cfg(feature = "whisper")]
+pub fn has_dedicated_gpu() -> bool {
+    use whisper_rs_sys as sys;
+    GPU_BUILD
+        && unsafe {
+            (0..sys::ggml_backend_dev_count()).any(|i| {
+                sys::ggml_backend_dev_type(sys::ggml_backend_dev_get(i))
+                    == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU
+            })
+        }
+}
+#[cfg(not(feature = "whisper"))]
+pub fn has_dedicated_gpu() -> bool {
+    false
+}
+
 #[cfg(feature = "whisper")]
 fn pick_gpu() -> i32 {
     use whisper_rs_sys as sys;

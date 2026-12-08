@@ -1,6 +1,7 @@
 //! If the app crashes, one line in talktome-rs.log says where: the exception code, the module and offset
-//! where it happened, and the app's own code addresses found on the stack (look them up in TalkToMe.map,
-//! which the CI build ships next to the exe). Never logs any data, only addresses.
+//! where it happened, and the app's own code addresses found on the stack (offsets from the exe's base:
+//! `llvm-objdump -d TalkToMe.exe` of that same build, at 0x140000000 + offset). Never logs any data,
+//! only addresses.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

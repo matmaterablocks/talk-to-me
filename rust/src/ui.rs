@@ -157,6 +157,15 @@ unsafe fn font(hdc: HDC) -> HFONT {
     CreateFontW(size, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY as u32, 0, face.as_ptr())
 }
 
+/// DrawTextW that never hands Windows a dangling pointer: an empty Rust Vec's pointer isn't a real
+/// address, and user32 reads it even when the count is 0 (that crashed the app at start, 12/8).
+unsafe fn draw_text(hdc: HDC, text: &[u16], rc: &mut RECT, flags: u32) -> i32 {
+    let mut buf: Vec<u16> = Vec::with_capacity(text.len() + 1);
+    buf.extend_from_slice(text);
+    buf.push(0);
+    DrawTextW(hdc, buf.as_mut_ptr(), text.len() as i32, rc, flags)
+}
+
 unsafe fn place(hwnd: HWND) {
     let (text, hide_ms, clickable) = {
         let s = STATE.lock().unwrap();
@@ -183,7 +192,9 @@ unsafe fn place(hwnd: HWND) {
     let f = font(hdc);
     let old = SelectObject(hdc, f as _);
     let mut size = SIZE { cx: 0, cy: 0 };
-    GetTextExtentPoint32W(hdc, text.as_ptr(), text.len() as i32, &mut size);
+    let mut z = text.clone();
+    z.push(0); // a real pointer even when the text is empty
+    GetTextExtentPoint32W(hdc, z.as_ptr(), text.len() as i32, &mut size);
     SelectObject(hdc, old);
     DeleteObject(f as _);
     ReleaseDC(hwnd, hdc);
@@ -244,7 +255,7 @@ unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let bg = CreateSolidBrush(rgb(BG));
             FillRect(hdc, &rc, bg);
             DeleteObject(bg as _);
-            let (mut text, color) = {
+            let (text, color) = {
                 let s = STATE.lock().unwrap();
                 (s.text.clone(), s.color)
             };
@@ -252,7 +263,7 @@ unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let old = SelectObject(hdc, f as _);
             SetBkMode(hdc, TRANSPARENT as i32);
             SetTextColor(hdc, rgb(color));
-            DrawTextW(hdc, text.as_mut_ptr(), text.len() as i32, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, &text, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, old);
             DeleteObject(f as _);
             EndPaint(hwnd, &ps);
@@ -284,17 +295,11 @@ unsafe fn layout_panel(hwnd: HWND) {
     let scale = dpi_scale(hdc);
     let pad = (14.0 * scale) as i32;
     let w = ((640.0 * scale) as i32).min(work.right - work.left - 40);
-    let mut text = PANEL_STATE.lock().unwrap().text.clone();
+    let text = PANEL_STATE.lock().unwrap().text.clone();
     let f = font(hdc);
     let old = SelectObject(hdc, f as _);
     let mut rc = RECT { left: 0, top: 0, right: w - 2 * pad - (6.0 * scale) as i32, bottom: 0 };
-    DrawTextW(
-        hdc,
-        text.as_mut_ptr(),
-        text.len() as i32,
-        &mut rc,
-        DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
-    );
+    draw_text(hdc, &text, &mut rc, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
     SelectObject(hdc, old);
     DeleteObject(f as _);
     ReleaseDC(hwnd, hdc);
@@ -358,7 +363,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             DeleteObject(bg as _);
             let scale = dpi_scale(hdc);
             let pad = (14.0 * scale) as i32;
-            let (mut text, scroll, content, view) = {
+            let (text, scroll, content, view) = {
                 let p = PANEL_STATE.lock().unwrap();
                 (p.text.clone(), p.scroll, p.content, p.view)
             };
@@ -374,7 +379,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 right: rc.right - pad - (6.0 * scale) as i32,
                 bottom: pad - scroll + content + 4,
             };
-            DrawTextW(mem, text.as_mut_ptr(), text.len() as i32, &mut tr, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+            draw_text(mem, &text, &mut tr, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
             SelectClipRgn(mem, std::ptr::null_mut());
             DeleteObject(clip as _);
             if content > view && view > 0 {
@@ -674,28 +679,23 @@ pub fn init() {
         PILL.store(pill as usize, Ordering::Relaxed);
 
         let panel_class = wide("TalkToMePreview");
-        let no_panel = std::env::var_os("TTM_NO_PANEL").is_some(); // crash hunt (12/8)
         wc.lpfnWndProc = Some(panel_proc);
         wc.lpszClassName = panel_class.as_ptr();
         RegisterClassW(&wc);
-        let panel = if no_panel {
-            std::ptr::null_mut()
-        } else {
-            CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-                panel_class.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                0,
-                0,
-                10,
-                10,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                inst,
-                std::ptr::null(),
-            )
-        };
+        let panel = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            panel_class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            inst,
+            std::ptr::null(),
+        );
         SetLayeredWindowAttributes(panel, 0, 240, LWA_ALPHA);
         PANEL.store(panel as usize, Ordering::Relaxed);
         PostMessageW(pill, WM_PILL, 0, 0); // anything shown before the window existed

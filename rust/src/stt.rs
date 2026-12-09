@@ -65,27 +65,37 @@ impl Transcriber {
     }
 
     pub fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
+        use crate::repeats::{self, Repeat};
         let prompt = std::mem::take(&mut self.prompt);
         let first = self.pass(audio, &prompt, 0.0);
         self.prompt = prompt;
-        let text = first?;
-        if repeat_run(&text).is_none() {
-            return Ok(text);
-        }
-        // Whisper sometimes gets stuck repeating a phrase ("I have to. I have to. ..."). Only then: one
-        // more pass with sampling (and whisper.cpp's own fallback) and without the prompt, which can feed
-        // the loop. If that loops too, keep the first copy of the phrase.
+        let (text, stopped) = first?;
         let secs = audio.len() as f32 / crate::audio::WHISPER_RATE as f32;
-        let retry = self.pass(audio, "", 0.2).unwrap_or_default();
-        let fixed = repeat_run(&retry).is_none() && !retry.is_empty();
-        crate::log::note(&format!(
-            "repeat loop in a {secs:.1} s pass: {}",
-            if fixed { "retry fixed it" } else { "repeats removed" }
-        ));
-        Ok(if fixed { retry } else { collapse_repeats(&text) })
+        match if stopped { Some(Repeat::Loop) } else { repeats::check(&text) } {
+            None => Ok(text),
+            // A phrase said twice back to back: drop the extra copy, no second pass.
+            Some(Repeat::Doubled) => {
+                crate::log::note(&format!("doubled phrase in a {secs:.1} s pass: removed"));
+                Ok(repeats::collapse(&text))
+            }
+            // Whisper stuck in a loop (background noise often sets it off): one more pass, sampling a little
+            // and without the prompt, which can feed the loop, since the loop may have swallowed what came
+            // after it. If that loops too, keep the first pass with the repeats taken out.
+            Some(Repeat::Loop) => {
+                let (retry, retry_stopped) = self.pass(audio, "", 0.2).unwrap_or_default();
+                let fixed = !retry.is_empty() && !retry_stopped && repeats::check(&retry) != Some(Repeat::Loop);
+                crate::log::note(&format!(
+                    "repeat loop in a {secs:.1} s pass{}: {}",
+                    if stopped { " (stopped early)" } else { "" },
+                    if fixed { "retry fixed it" } else { "repeats removed" }
+                ));
+                Ok(repeats::collapse(if fixed { &retry } else { &text }))
+            }
+        }
     }
 
-    fn pass(&mut self, audio: &[f32], prompt: &str, temperature: f32) -> Result<String, String> {
+    /// One whisper.cpp pass. Also says whether it was stopped early for looping (see `stop_loops`).
+    fn pass(&mut self, audio: &[f32], prompt: &str, temperature: f32) -> Result<(String, bool), String> {
         use whisper_rs::{FullParams, SamplingStrategy};
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_n_threads(self.threads);
@@ -94,10 +104,17 @@ impl Transcriber {
         p.set_no_timestamps(true);
         p.set_single_segment(audio.len() < 30 * crate::audio::WHISPER_RATE as usize);
         p.set_suppress_blank(true);
-        // No temperature fallback on the first pass: whisper.cpp would otherwise decode up to 5 more
-        // times when a pass looks shaky. `transcribe` retries only when the text actually loops.
+        // No temperature fallback: whisper.cpp would otherwise decode up to 5 more times when a pass looks
+        // shaky (a looping take with fallback took 15-17 s on 12/9). `transcribe` retries once, only when the
+        // text actually loops.
         p.set_temperature(temperature);
-        p.set_temperature_inc(if self.fallback || temperature > 0.0 { 0.2 } else { 0.0 });
+        p.set_temperature_inc(if self.fallback { 0.2 } else { 0.0 });
+        // Stop a pass as soon as it starts looping instead of letting it run to max_tokens.
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        unsafe {
+            p.set_filter_logits_callback(Some(stop_loops));
+            p.set_filter_logits_callback_user_data(&stopped as *const _ as *mut std::ffi::c_void);
+        }
         p.set_print_progress(false);
         p.set_print_realtime(false);
         p.set_print_special(false);
@@ -129,7 +146,41 @@ impl Transcriber {
                 text.push_str(&s);
             }
         }
-        Ok(text.trim().to_string())
+        Ok((text.trim().to_string(), stopped.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+}
+
+/// whisper.cpp calls this before picking each token. Once the tokens so far are looping
+/// (`repeats::token_loop`), it leaves end-of-text as the only choice, so the pass ends right there, and flags
+/// it in `user_data` (the pass's AtomicBool).
+#[cfg(feature = "whisper")]
+unsafe extern "C" fn stop_loops(
+    ctx: *mut whisper_rs_sys::whisper_context,
+    _state: *mut whisper_rs_sys::whisper_state,
+    tokens: *const whisper_rs_sys::whisper_token_data,
+    n_tokens: std::os::raw::c_int,
+    logits: *mut f32,
+    user_data: *mut std::ffi::c_void,
+) {
+    if ctx.is_null() || tokens.is_null() || logits.is_null() || n_tokens < 12 {
+        return;
+    }
+    let ids: Vec<i32> = std::slice::from_raw_parts(tokens, n_tokens as usize).iter().map(|t| t.id).collect();
+    if !crate::repeats::token_loop(&ids) {
+        return;
+    }
+    let eot = whisper_rs_sys::whisper_token_eot(ctx);
+    let n_vocab = whisper_rs_sys::whisper_n_vocab(ctx);
+    if eot < 0 || eot >= n_vocab {
+        return;
+    }
+    for (i, l) in std::slice::from_raw_parts_mut(logits, n_vocab as usize).iter_mut().enumerate() {
+        if i as i32 != eot {
+            *l = f32::NEG_INFINITY;
+        }
+    }
+    if !user_data.is_null() {
+        (*(user_data as *const std::sync::atomic::AtomicBool)).store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -244,42 +295,6 @@ fn pick_gpu() -> i32 {
     0
 }
 
-fn norm(word: &str) -> String {
-    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()
-}
-
-/// A phrase of 1-6 words said 4+ times in a row, covering 10+ words: Whisper stuck in a loop, not
-/// "no no no no". Returns (first word, phrase length, repeats).
-#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
-fn repeat_run(text: &str) -> Option<(usize, usize, usize)> {
-    let words: Vec<String> = text.split_whitespace().map(norm).collect();
-    for i in 0..words.len() {
-        for n in 1..=6 {
-            if i + n * 4 > words.len() {
-                break;
-            }
-            let mut reps = 1;
-            while i + (reps + 1) * n <= words.len() && words[i + reps * n..i + (reps + 1) * n] == words[i..i + n] {
-                reps += 1;
-            }
-            if reps >= 4 && n * reps >= 10 {
-                return Some((i, n, reps));
-            }
-        }
-    }
-    None
-}
-
-/// Keeps the first copy of each looping phrase.
-#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
-fn collapse_repeats(text: &str) -> String {
-    let mut words: Vec<&str> = text.split_whitespace().collect();
-    while let Some((i, n, reps)) = repeat_run(&words.join(" ")) {
-        words.drain(i + n..i + n * reps);
-    }
-    words.join(" ")
-}
-
 /// `hint. <last 200 characters of context>` (either part may be empty).
 #[allow(dead_code)] // unused in builds without whisper
 pub fn prompt_text(hint: &str, context: &str) -> String {
@@ -305,21 +320,6 @@ fn physical_cores() -> i32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn catches_repeat_loops() {
-        let looped = format!("And I have to. {}I have to", "I have to. ".repeat(30));
-        assert!(super::repeat_run(&looped).is_some());
-        assert_eq!(super::collapse_repeats(&looped), "And I have to.");
-        // Real speech with a few repeats is left alone.
-        for ok in
-            ["no no no no", "very very very very good", "We need to test, test, test it.", "Thank you. Thank you."]
-        {
-            assert!(super::repeat_run(ok).is_none(), "{ok}");
-        }
-        let mid = format!("Start here. {}then the rest.", "go on and ".repeat(6));
-        assert_eq!(super::collapse_repeats(&mid), "Start here. go on and then the rest.");
-    }
-
     #[test]
     fn prompt_joins_hint_and_recent_context() {
         assert_eq!(super::prompt_text("Kubernetes, Talk To Me", ""), "Kubernetes, Talk To Me");

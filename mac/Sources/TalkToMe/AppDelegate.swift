@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var work: Task<Void, Never>?  // takes are turned into text one at a time, in order
     private var lastText: String?
     private var loadingAccurate = false
+    private var live: LiveTake?          // long takes: pieces transcribed and words shown while you talk
 
     var fastModel: String { settings.string("fast_model") }
     var accurateModel: String { settings.string("accurate_model") }
@@ -210,6 +211,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recording = true
         let (c, s) = listeningStyle()
         pill.show(toScratch ? "Listening \u{2192} scratchpad" : "Listening", c, s)
+        startLive()
+    }
+
+    /// Long takes: transcribe in pieces while you talk, and (after 20 s) show the words in the pill.
+    private func startLive() {
+        live?.stop()
+        let useFast = isFast, fast = fastModel, accurate = accurateModel
+        let transcriber = self.transcriber
+        lists.refresh()
+        let take = LiveTake(recorder: recorder, transcriber: transcriber, options: .init(
+            pieceModel: { useFast ? fast : (await transcriber.isLoaded(accurate) ? accurate : fast) },
+            fastModel: fast,
+            hint: lists.hint,
+            language: settings.string("language"),
+            preview: settings.bool("live_preview") && settings.bool("show_overlay"),
+            previewAfter: settings.double("live_preview_after_seconds")))
+        let s0 = session
+        take.onPreview = { [weak self] line, full in
+            guard let self, self.recording, self.session == s0 else { return }
+            let (c, s) = self.listeningStyle()
+            self.pill.showPreview(line, full: full, c, s)
+        }
+        live = take
+        take.start()
     }
 
     private func released() {
@@ -327,6 +352,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func cancel() {
         recording = false
+        live?.stop()
+        live = nil
         latched = false
         armed = false
         armTask?.cancel()
@@ -355,6 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let language = settings.string("language")
         let guardPaste = settings.bool("paste_guard")
         let trailingSpace = settings.bool("add_trailing_space")
+        let liveTake = live
+        live = nil
+        liveTake?.stop()  // nothing new starts during the release tail; a preview in flight is called off
         pill.show("Transcribing", Brand.blue, "\u{25CF}")
 
         work = Task { [weak self] in
@@ -371,10 +401,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try? await Task.sleep(nanoseconds: UInt64((tailMs - first) * 1_000_000))
                 }
             }
-            let audio = self.recorder.end()
+            let whole = self.recorder.end()
+            // A long take: the pieces already transcribed while you talked; only the rest is left to do.
+            var early: [String] = [], committed = 0
+            if let liveTake { (early, committed) = await liveTake.result() }
+            let audio = committed > 0 ? Array(whole[min(committed, whole.count)...]) : whole
             await prior?.value
-            let seconds = Double(audio.count) / Double(AudioMath.sampleRate)
-            if AudioMath.peak(audio) < 0.01 {
+            let seconds = Double(whole.count) / Double(AudioMath.sampleRate)
+            let silent = AudioMath.peak(audio) < 0.01
+            if silent && early.isEmpty {
                 Log.info(String(format: "%.1f s of silence, nothing to type", seconds))
                 await MainActor.run { self.pill.hide() }
                 return
@@ -388,7 +423,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let t0 = Date()
             let raw: String
             do {
-                raw = try await self.transcriber.transcribe(audio, model: model, hint: self.lists.hint, language: language)
+                var last = ""
+                if !silent {
+                    last = try await self.transcriber.transcribe(audio, model: model, hint: self.lists.hint,
+                                                                 earlier: LongTake.context(early), language: language)
+                }
+                raw = (early + [last]).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    .joined(separator: " ")
             } catch {
                 Log.error("Transcribing failed: \(error.localizedDescription)")
                 await MainActor.run { self.pill.flash("Couldn't transcribe that", Brand.amber, "!", seconds: 2.5) }
@@ -410,8 +451,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                          target: guardPaste ? target : nil, trailingSpace: trailingSpace)
             await MainActor.run {
                 // Timings only; what you said is never written down.
-                Log.info(String(format: "%.1f s audio (%@%@) -> text %.2f s after release (whisper %.2f s), %d chars, %@",
-                                seconds, model, skipped ? ", tail skipped" : "", tText.timeIntervalSince(tRelease),
+                Log.info(String(format: "%.1f s audio (%@%@%@) -> text %.2f s after release (whisper %.2f s), %d chars, %@",
+                                seconds, model, skipped ? ", tail skipped" : "",
+                                early.isEmpty ? "" : ", \(early.count) early pieces", tText.timeIntervalSince(tRelease),
                                 tText.timeIntervalSince(t0), out.text.count, how))
             }
         }
@@ -567,6 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         more.addItem(toggle("Remove um and uh", "remove_fillers"))
         more.addItem(toggle("Rich text lists in Mail, Pages, Docs", "rich_paste"))
         more.addItem(toggle("Show the Listening pill", "show_overlay") { [weak self] on in self?.pill.enabled = on })
+        more.addItem(toggle("Show words as I talk (takes over 20 s)", "live_preview"))
         more.addItem(.separator())
         more.addItem(check("Open at login", SMAppService.mainApp.status == .enabled) { [weak self] in
             do {

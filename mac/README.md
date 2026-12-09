@@ -43,6 +43,11 @@ makes fewer mistakes on longer takes; short phrases still go through Fast unless
 Full accurate, and everything uses Fast until the download is done.
 **Fast** (small English model) is well under a second after you let go on Apple silicon.
 
+Long takes: after 20 s the pill shows the last words it has heard (a rough preview; click the pill for a panel
+with everything so far, click again to close; it never takes focus or stops a hands-free take). Long takes are
+also turned into text in pieces while you talk, at pauses, so only the last part is left when you let go. The
+preview is only shown, never saved or logged; turn it off in More settings > Show words as I talk.
+
 Files: settings, `words.txt` and `fixes.txt` are in `~/Library/Application Support/TalkToMe`;
 the log is `~/Library/Logs/TalkToMe/talktome.log`.
 

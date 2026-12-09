@@ -55,6 +55,19 @@ jobs:
           # on a real Mac; they show it works, not how fast it is.
           "$APP" --self-test /tmp/test.aiff openai_whisper-small.en
 
+      - name: Long take test (pieces while talking, then the rest)
+        run: |
+          say -r 190 -o /tmp/long.aiff "Talk To Me is a small app for talking instead of typing. You hold two keys, \
+            say what you want, and let go. The words show up wherever you were typing, in any app. \
+            Long takes are turned into text in pieces while you are still talking, so when you let go \
+            only the last part is left to do. After twenty seconds the pill shows the words it has heard so far, \
+            and a click on the pill opens a panel with everything. Nothing you say is ever saved or sent anywhere. \
+            It all runs on this Mac, with the speech model from Whisper. That is the end of the long take test, \
+            and the last word is pineapple."
+          APP="mac/dist/Talk To Me.app/Contents/MacOS/TalkToMe"
+          "$APP" --self-test-long /tmp/long.aiff openai_whisper-small.en | tee /tmp/long.txt
+          grep -Eqi "in pieces: .*talk to me.*pineapple" /tmp/long.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: mac-installer

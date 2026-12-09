@@ -46,6 +46,10 @@ public final class Settings {
         "auto_numbered_lists": true,
         "rich_paste": true,
         "show_overlay": true,
+        // Long takes: after this many seconds the pill shows the last words heard (a rough, quick pass; click the
+        // pill for everything so far). Shown only: never pasted, saved or logged.
+        "live_preview": true,
+        "live_preview_after_seconds": 20.0,
         // Look for a newer version on GitHub (a small text file). It never installs anything by itself.
         "check_updates": true,
         "update_repo": "matmaterablocks/talk-to-me",

@@ -1,0 +1,56 @@
+[package]
+name = "talktome"
+version = "0.1.0"
+edition = "2021"
+description = "Talk To Me: push-to-talk dictation for Windows (Rust + whisper.cpp)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "TalkToMe"
+path = "src/main.rs"
+
+[features]
+default = ["whisper"]
+# whisper.cpp transcription. Turned off only to type-check the rest without a C/C++ toolchain.
+whisper = ["dep:whisper-rs", "dep:whisper-rs-sys"]
+# NVIDIA GPU via whisper.cpp's CUDA backend (needs the CUDA toolkit at build time).
+cuda = ["whisper", "whisper-rs/cuda"]
+# Any GPU (NVIDIA, AMD, Intel) through the graphics driver; no extra runtime DLLs.
+vulkan = ["whisper", "whisper-rs/vulkan"]
+
+[dependencies]
+whisper-rs = { version = "0.16", optional = true }
+# Same version whisper-rs uses; only for listing GPUs (pick the dedicated one).
+whisper-rs-sys = { version = "0.15", optional = true }
+cpal = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+fancy-regex = "0.21.0"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Registry",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -9,7 +9,9 @@
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD  for notarization (app-specific password from appleid.apple.com)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="$(tr -d '[:space:]' < ../VERSION)"
+# The Mac app has its own version (mac/VERSION): Windows releases don't bump it, so Mac users only hear
+# about updates that change the Mac app.
+VERSION="$(tr -d '[:space:]' < VERSION)"
 APP="dist/Talk To Me.app"
 rm -rf dist
 mkdir -p dist

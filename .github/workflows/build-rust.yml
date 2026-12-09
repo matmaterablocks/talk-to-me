@@ -1,0 +1,198 @@
+# Builds the Windows app (rust/): tests, one exe per speech backend (cpu; vulkan = any graphics card), and the
+# installer TalkToMe-Setup.exe (also published as TalkToMe-Update.exe, what installed copies update with),
+# then tests installing it over the Python app it replaces, the first start, an update and an uninstall.
+# release.yml calls this; on its own it only leaves artifacts. (cuda builds by hand: workflow_dispatch.)
+name: Build Windows app
+on:
+  pull_request:
+    paths: [rust/**, packaging/installer.iss, VERSION, .github/workflows/build-rust.yml]
+  workflow_dispatch:
+    inputs:
+      cuda:
+        description: Also build the CUDA exe (NVIDIA only; ~25 min)
+        type: boolean
+        default: false
+  workflow_call:
+concurrency:
+  group: rust-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: ${{ fromJSON(inputs.cuda && '["cpu","vulkan","cuda"]' || '["cpu","vulkan"]') }}
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Short path: whisper.cpp's Vulkan shader build nests deep enough to pass Windows' 260-char limit.
+      CARGO_TARGET_DIR: C:\t
+      # Portable CPU code (the CI machine's -march=native could crash on older laptops).
+      GGML_NATIVE: "OFF"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      # Turing only (T1200, RTX 20xx; newer cards run it through the driver's JIT). Not shipped: Vulkan is faster.
+      CMAKE_CUDA_ARCHITECTURES: "75"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> C:\t
+          key: ${{ matrix.backend }}-clang
+      - if: matrix.backend == 'vulkan'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: false
+          cache: true
+          stripdown: true
+      - if: matrix.backend == 'cuda'
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.9.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+      # whisper.cpp's CPU code is much slower built with MSVC's own compiler; build it with clang-cl + Ninja.
+      - if: matrix.backend != 'cuda'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Use clang-cl for whisper.cpp
+        if: matrix.backend != 'cuda'
+        shell: bash
+        run: |
+          echo "CMAKE_GENERATOR=Ninja" >> $GITHUB_ENV
+          echo "CMAKE_C_COMPILER=clang-cl" >> $GITHUB_ENV
+          echo "CMAKE_CXX_COMPILER=clang-cl" >> $GITHUB_ENV
+          echo "CXXFLAGS=/EHsc" >> $GITHUB_ENV  # cmake-rs replaces CMake's default C++ flags, which carry /EHsc
+      - name: Features
+        shell: bash
+        run: echo "FEATURES=${{ matrix.backend != 'cpu' && format('--features {0}', matrix.backend) || '' }}" >> $GITHUB_ENV
+      - run: cargo test --release ${{ env.FEATURES }}
+        if: matrix.backend != 'cuda'  # the runner has no NVIDIA driver to load CUDA test binaries
+      - run: cargo build --release ${{ env.FEATURES }}
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR\release\TalkToMe.exe" out/
+          if ('${{ matrix.backend }}' -eq 'cuda') { Copy-Item "$env:CUDA_PATH\bin\cudart64_12.dll" out/ }
+          Get-ChildItem out | ForEach-Object { '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TalkToMe-rust-${{ matrix.backend }}
+          path: rust/out/
+
+  installer:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: TalkToMe-rust-cpu
+          path: dist/app/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: TalkToMe-rust-vulkan
+          path: dist/app/vulkan
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { throw "couldn't install Inno Setup" } }
+          $v = (Get-Content VERSION -Raw).Trim()
+          & $iscc /Q "/DAppVersion=$v" packaging\installer.iss
+          if ($LASTEXITCODE) { throw "TalkToMe-Setup.exe failed to build" }
+          # One installer, two names: TalkToMe-Update.exe is what installed copies (Rust and Python) update with.
+          Copy-Item dist\TalkToMe-Setup.exe dist\TalkToMe-Update.exe
+          Push-Location dist
+          Get-ChildItem TalkToMe-Setup.exe, TalkToMe-Update.exe | ForEach-Object {
+            "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+          Get-ChildItem TalkToMe-*.exe | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB, 1)}}
+          Pop-Location
+
+      - name: Install over the Python app, first start, update, uninstall (per user, no admin)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory build | Out-Null
+          $app = "$env:LOCALAPPDATA\Programs\TalkToMe"
+          $data = "$env:LOCALAPPDATA\TalkToMe"
+          $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Talk To Me.lnk'
+          Write-Host "vulkan-1.dll on this runner: $(Test-Path "$env:WINDIR\System32\vulkan-1.dll")"
+
+          # 1. Someone with the Python app (1.1.1, the last Python release) installed, with their own settings.
+          curl.exe -sSL -o build\python-update.exe https://github.com/matmaterablocks/talk-to-me/releases/download/v1.1.1/TalkToMe-Update.exe
+          $p = Start-Process build\python-update.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=startup',"/LOG=`"$PWD\build\python-install.log`""
+          if ($p.ExitCode) { throw "Python app install failed" }
+          if (-not (Test-Path "$app\_internal")) { throw "the Python app didn't install as expected" }
+          New-Item -ItemType Directory "$data\models\small.en" -Force | Out-Null
+          Set-Content "$data\models\small.en\model.bin" "old python model"
+          Set-Content "$data\config.json" '{"model": "small.en", "voice_punctuation": false, "release_tail_ms": 150, "auto_update": false}'
+          Set-Content "$data\words.txt" "# my words`nKubernetes"
+
+          # 2. The new installer over it (what the Python app's updater runs).
+          $p = Start-Process dist\TalkToMe-Update.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$PWD\build\install.log`""
+          if ($p.ExitCode) { Get-Content build\install.log -Tail 60; throw "install failed (exit $($p.ExitCode))" }
+          if (Test-Path "$app\_internal") { throw "the Python program files are still there" }
+          foreach ($f in "$app\TalkToMe.exe", "$app\unins000.exe", $startup) { if (-not (Test-Path $f)) { throw "missing after install: $f" } }
+          $ver = (Get-Item "$app\TalkToMe.exe").VersionInfo.ProductVersion
+          Write-Host "Installed TalkToMe.exe $ver ($([math]::Round((Get-Item "$app\TalkToMe.exe").Length/1MB, 1)) MB)"
+          if ($ver -ne (Get-Content VERSION -Raw).Trim()) { throw "installed exe is $ver" }
+
+          # 3. First start: brings the Python settings over, downloads the Fast model, loads it. (No microphone
+          #    on this runner, so it stops there; that's expected.)
+          $p = Start-Process "$app\TalkToMe.exe" -PassThru
+          $log = "$data\talktome-rs.log"
+          for ($i = 0; $i -lt 300 -and -not $p.HasExited; $i++) {
+            Start-Sleep 1
+            if ((Test-Path $log) -and (Select-String $log -Pattern 'loaded .*small|mic:' -Quiet)) { Start-Sleep 3; break }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep 1 }
+          Get-Content "$data\talktome-rs.log"
+          $s = Get-Content "$data\settings.json" -Raw | ConvertFrom-Json
+          if ($s.mode -ne 'fast' -or $s.voice_punctuation -ne $false -or $s.release_tail_ms -ne 150 -or $s.auto_update -ne $false) { throw "Python settings didn't carry over: $($s | ConvertTo-Json)" }
+          if (-not (Select-String "$data\talktome-rs.log" -Pattern 'got ggml-small.en-q8_0.bin' -Quiet)) { throw "Fast model wasn't downloaded" }
+          if (-not (Select-String "$data\talktome-rs.log" -Pattern 'loaded .*ggml-small.en-q8_0.bin' -Quiet)) { throw "Fast model didn't load" }
+          if (Test-Path "$data\models\small.en") { throw "the Python app's model wasn't removed" }
+          if (-not (Test-Path "$data\words.txt")) { throw "words.txt is gone" }
+
+          # 4. Opening it while it runs restarts it (one copy at a time).
+          $a = Start-Process "$app\TalkToMe.exe" -PassThru; Start-Sleep 3
+          $b = Start-Process "$app\TalkToMe.exe" -PassThru; Start-Sleep 4
+          Write-Host "first copy exited: $($a.HasExited), second running: $(-not $b.HasExited)"
+          if (-not $a.HasExited) { throw "the first copy didn't close when the app was opened again" }
+
+          # 5. Update in place, the way the app does it (closes the running copy, /LAUNCH starts the new one).
+          $p = Start-Process dist\TalkToMe-Update.exe -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$PWD\build\update.log`""
+          if ($p.ExitCode) { Get-Content build\update.log -Tail 60; throw "update install failed" }
+
+          # 6. Uninstall: everything goes, including the user's data with /PURGE.
+          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/PURGE'
+          for ($i = 0; $i -lt 60 -and (Test-Path "$app\TalkToMe.exe"); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          foreach ($f in "$app\TalkToMe.exe", $startup, $data) { if (Test-Path $f) { throw "still there after uninstall: $f" } }
+          if (Get-Process TalkToMe -ErrorAction SilentlyContinue) { throw "TalkToMe.exe still running after uninstall" }
+          Write-Host "Install over Python, first start, restart, update and uninstall all worked."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist/TalkToMe-Setup.exe
+            dist/TalkToMe-Update.exe
+            dist/SHA256SUMS.txt
+          compression-level: 0
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-logs
+          path: build/*.log

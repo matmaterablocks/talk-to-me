@@ -1,10 +1,13 @@
-# Publishing an update: change the VERSION file (e.g. 1.0.0 -> 1.0.1) and push to main.
+# Publishing an update: change the VERSION file (e.g. 2.0.0 -> 2.0.1) and push to main.
 # This workflow then tags v<VERSION> and publishes a release with:
-#   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the packaged app; built by build-windows.yml)
-#   TalkToMe.zip                                             (the source version, for script installs; includes
-#                                                             TalkToMe.exe, the launcher built by build-windows.yml)
+#   TalkToMe-Setup.exe, TalkToMe-Update.exe, SHA256SUMS.txt  (the Windows app (rust/), one installer under two
+#                                                             names; built and install-tested by build-rust.yml)
+#   TalkToMe.zip                                             (for script installs of the old Python app: its
+#                                                             update moves them to the new app, packaging/handover)
 #   VERSION                                                  (what installed copies check for updates)
-#   TalkToMe-Mac.dmg, VERSION-mac                            (the Mac app; built by build-mac.yml. If the Mac
+#   TalkToMe-Mac.dmg, VERSION-mac                            (the Mac app; built by build-mac.yml. Its version is
+#                                                             mac/VERSION, so a Windows release doesn't tell Mac
+#                                                             users about an update they don't have. If the Mac
 #                                                             build fails, Windows still ships without it)
 name: Release
 on:
@@ -34,7 +37,7 @@ jobs:
   windows:
     needs: check
     if: needs.check.outputs.exists != '1'
-    uses: ./.github/workflows/build-windows.yml
+    uses: ./.github/workflows/build-rust.yml
 
   mac:
     needs: check
@@ -54,19 +57,16 @@ jobs:
           name: windows-installer
           path: dist
       - uses: actions/download-artifact@v4
-        with:
-          name: windows-launcher
-          path: dist/TalkToMe
-      - uses: actions/download-artifact@v4
         if: needs.mac.result == 'success'
         with:
           name: mac-installer
           path: mac-dist
       - name: Build TalkToMe.zip
         run: |
+          # Old script installs apply this zip over their folder and restart talktome.py, which is now the hand-over
+          # to the new app. The requirements files are the old ones, unchanged, so their updater doesn't run pip.
           mkdir -p dist/TalkToMe
-          cp talktome.py read_aloud_scripts.py updater.py VERSION requirements.txt requirements-gpu.txt download_model.py \
-             talktome.ico install.ps1 "Install Talk To Me.cmd" "Uninstall Talk To Me.cmd" README.md dist/TalkToMe/
+          cp packaging/handover/talktome.py VERSION requirements.txt requirements-gpu.txt dist/TalkToMe/
           cd dist && zip -r -X TalkToMe.zip TalkToMe
           # Script installs check the zip against this list before installing an update.
           sed -i 's/\r$//' SHA256SUMS.txt && sha256sum TalkToMe.zip >> SHA256SUMS.txt && cat SHA256SUMS.txt

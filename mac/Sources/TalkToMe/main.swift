@@ -37,6 +37,61 @@ if args.count >= 3 && args[1] == "--self-test" {
     dispatchMain()
 }
 
+// `TalkToMe --self-test-long <audio file> [model]`: a long take the way the app handles it while you talk: fed in
+// a quarter second at a time, cut into pieces at pauses (each transcribed with the earlier words as its prompt),
+// then the rest, as when you let go. Also checks that a live preview pass stops when it's called off.
+if args.count >= 3 && args[1] == "--self-test-long" {
+    let path = args[2]
+    let model = args.count >= 4 ? args[3] : "openai_whisper-tiny.en"
+    Task.detached {
+        do {
+            let audio = try loadAudio(path)
+            let t = Transcriber()
+            try await t.load(model)
+            _ = try await t.transcribe(Array(audio.prefix(16_000 * 3)), model: model, hint: "", language: "en")  // warm up
+            var parts: [String] = []
+            var committed = 0
+            var now = 0
+            while now < audio.count {
+                now = min(now + 4_000, audio.count)
+                if let cut = LongTake.findCut(audio[committed..<now]) {
+                    let piece = Array(audio[committed..<(committed + cut)])
+                    committed += cut
+                    let s = Date()
+                    let text = try await t.transcribe(piece, model: model, hint: "Claude, Anthropic",
+                                                      earlier: LongTake.context(parts), language: "en")
+                    parts.append(text)
+                    print(String(format: "SELFTEST piece %d: %.1f s of audio at %.1f s -> %.2f s: %@", parts.count,
+                                 Double(piece.count) / 16000, Double(now) / 16000, Date().timeIntervalSince(s), text))
+                }
+            }
+            let s = Date()
+            let last = try await t.transcribe(Array(audio[committed...]), model: model, hint: "Claude, Anthropic",
+                                              earlier: LongTake.context(parts), language: "en")
+            let afterRelease = Date().timeIntervalSince(s)
+            let all = (parts + [last]).filter { !$0.isEmpty }.joined(separator: " ")
+            let s2 = Date()
+            let onePass = try await t.transcribe(audio, model: model, hint: "Claude, Anthropic", language: "en")
+            let onePassTime = Date().timeIntervalSince(s2)
+            print(String(format: "SELFTEST long: %.1f s audio, %d early pieces; after release %.2f s (one pass: %.2f s)",
+                         Double(audio.count) / 16000, parts.count, afterRelease, onePassTime))
+            print("SELFTEST in pieces: \(all)")
+            print("SELFTEST one pass:  \(onePass)")
+            // A preview called off at once must come back without decoding the whole thing.
+            let stop = StopFlag()
+            stop.set()
+            let s3 = Date()
+            _ = try? await t.transcribe(Array(audio.suffix(16_000 * 15)), model: model, hint: "", language: "en", stop: stop)
+            print(String(format: "SELFTEST stopped preview returned in %.2f s", Date().timeIntervalSince(s3)))
+            exit(parts.isEmpty || all.isEmpty ? 2 : 0)
+        } catch {
+            print("SELFTEST failed: \(error)")
+            exit(1)
+        }
+    }
+    dispatchMain()
+}
+
 /// Any audio file macOS can read, as 16 kHz mono Float.
 func loadAudio(_ path: String) throws -> [Float] {
     let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))

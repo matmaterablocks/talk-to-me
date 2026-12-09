@@ -9,6 +9,7 @@ mod bench;
 mod config;
 mod log;
 mod migrate;
+mod repeats;
 mod stt;
 mod text;
 
@@ -395,7 +396,7 @@ fn main() {
                                 if tail.len() >= audio::WHISPER_RATE as usize / 2 && peak(&tail) >= 0.01 {
                                     fast.set_prompt("", &parts.join(" "));
                                     if let Ok(heard) = fast.transcribe(&tail) {
-                                        let all = format!("{} {heard}", parts.join(" "));
+                                        let all = repeats::collapse(&format!("{} {heard}", parts.join(" ")));
                                         let words = last_words(all.trim(), 48);
                                         if !words.is_empty() && !counting_down {
                                             let icon = if to_scratch {
@@ -562,7 +563,18 @@ fn main() {
                     let result = result.map(|last| {
                         let mut all = early.clone();
                         all.push(last);
-                        all.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+                        let joined =
+                            all.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+                        if early.is_empty() {
+                            return joined;
+                        }
+                        // Each piece was checked on its own; a piece can still repeat the end of the one
+                        // before it (noise in a pause), or a loop can be spread over several pieces.
+                        let whole = repeats::collapse(&joined);
+                        if whole.split_whitespace().ne(joined.split_whitespace()) {
+                            log::note("repeats across a long take's pieces: removed");
+                        }
+                        whole
                     });
                     ui::hide();
                     let secs = total as f32 / audio::WHISPER_RATE as f32;

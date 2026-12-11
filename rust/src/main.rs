@@ -7,6 +7,8 @@
 mod audio;
 mod bench;
 mod config;
+#[cfg(windows)]
+mod health;
 mod log;
 mod migrate;
 mod repeats;
@@ -89,10 +91,14 @@ fn main() {
         std::process::exit(bench::run(&args[1..]));
     }
     crashlog::install();
+    if crashlog::was_relaunched() {
+        // The copy that stopped is still finishing (and the graphics driver may be resetting): give it a moment.
+        std::thread::sleep(Duration::from_secs(3));
+    }
     // One copy at a time: opening it again (the desktop icon) restarts it, like the Python app.
     if std::env::var_os("TTM_NO_MUTEX").is_none() && !ui::take_over_from_running_copy() {
         log::note("another copy didn't close within 8 s; exiting");
-        std::process::exit(1);
+        crashlog::exit(1);
     }
     // First start after the Python app: bring its settings along (writes the settings file).
     if config::is_new() {
@@ -108,7 +114,11 @@ fn main() {
     // Models load here while the tray icon and pill come up on the main thread.
     std::thread::spawn(move || {
         let mut cfg = first_cfg;
-        log::note(&format!("Talk To Me (Rust) {} starting", update::VERSION));
+        log::note(&format!(
+            "Talk To Me (Rust) {} starting{}",
+            update::VERSION,
+            if crashlog::was_relaunched() { " (restarted itself after stopping unexpectedly)" } else { "" }
+        ));
         // A dedicated graphics card runs both models; without one everything runs on the CPU through Fast
         // (Accurate's big model takes several seconds a take on a CPU).
         let gpu = stt::GPU_BUILD && cfg.use_gpu && (cfg.gpu_device >= 0 || stt::has_dedicated_gpu());
@@ -146,7 +156,7 @@ fn main() {
         let Some(mut fast) = load(&run_cfg, &cfg.fast_model) else {
             ui::show("Talk To Me: speech model didn't load (see the log)", ui::AMBER);
             std::thread::sleep(Duration::from_secs(8));
-            std::process::exit(1)
+            crashlog::exit(1)
         };
         // Accurate: loaded now if it's here, otherwise fetched in the background (Fast handles every take
         // until it arrives).
@@ -213,7 +223,7 @@ fn main() {
                 log::note(&format!("mic: {e}"));
                 ui::show("Talk To Me: no microphone found", ui::AMBER);
                 std::thread::sleep(Duration::from_secs(8));
-                std::process::exit(1)
+                crashlog::exit(1)
             }
         };
         ui::hide();
@@ -300,6 +310,11 @@ fn main() {
             let label = if fast_now(cfg) { "\u{26A1}  Fast" } else { "\u{25CF}  Accurate" };
             ui::flash(label, ui::CORAL, 1200);
         };
+        let started = Instant::now();
+        let mut last_health = Instant::now();
+        let mut last_idle_tick = std::time::SystemTime::now();
+        let mut takes = 0u32;
+        let mut model_reloads = 0u32;
         loop {
             if held_since.is_none() {
                 update::BUSY.store(false, Ordering::Relaxed);
@@ -427,11 +442,29 @@ fn main() {
                         Err(_) => break,
                     }
                 }
-                _ => match rx.recv() {
+                // Idle: every 2 s, make sure the mic is still alive (reopen it if its stream died or stalled,
+                // or after sleep), and once an hour write a health line. Nothing here runs while you talk.
+                _ => match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(ev) => ev,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let now = std::time::SystemTime::now();
+                        // Asleep in between: the 2 s wait took far longer by the wall clock.
+                        let slept = now.duration_since(last_idle_tick).map(|d| d.as_secs() > 30).unwrap_or(false);
+                        last_idle_tick = now;
+                        if slept {
+                            log::note("woke from sleep: refreshing the mic");
+                        }
+                        mic.keep_alive(slept);
+                        if last_health.elapsed() >= Duration::from_secs(3600) {
+                            last_health = Instant::now();
+                            log::note(&health::line(started.elapsed(), takes, mic.reopens.get(), model_reloads));
+                        }
+                        continue;
+                    }
                     Err(_) => break,
                 },
             };
+            last_idle_tick = std::time::SystemTime::now();
             match ev {
                 hotkey::Event::AccurateReady => accurate_pending = true,
                 hotkey::Event::CheckUpdates => update::check(cfg.update_repo.clone(), true),
@@ -442,14 +475,18 @@ fn main() {
                     target_focus = focus;
                     cancelled = false;
                     hands_free = false;
-                    mic.start();
+                    let mic_ok = mic.start();
                     parts.clear();
                     committed = 0;
                     preview = None;
                     held_since = Some(Instant::now());
                     shown_secs = 0;
                     to_scratch = false;
-                    ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0), false, false), ui::CORAL);
+                    if mic_ok {
+                        ui::show(&listening_label(&cfg, cfg.show_timer.then_some(0), false, false), ui::CORAL);
+                    } else {
+                        ui::show("\u{1F3A4}  Can't hear the microphone \u{2014} is one plugged in?", ui::AMBER);
+                    }
                 }
                 hotkey::Event::HandsFree => {
                     if held_since.is_some() && !cancelled {
@@ -554,12 +591,35 @@ fn main() {
                     };
                     lists.refresh(); // picks up edits to words.txt / fixes.txt (two stat calls)
                     let hint = lists.hint();
-                    let result = if silent {
+                    let mut result = if silent {
                         Ok(String::new())
                     } else {
                         engine.set_prompt(&hint, &early.join(" "));
                         engine.transcribe(&audio)
                     };
+                    takes += 1;
+                    if let Err(e) = &result {
+                        // The graphics card was reset under it (driver update, sleep, another app): load the model
+                        // again on a fresh GPU context and try once more, instead of failing every take from now on.
+                        log::note(&format!("transcribe failed: {e}; reloading the model"));
+                        ui::show("\u{25CF}  Reloading the speech model...", ui::AMBER);
+                        let path = if use_accurate { accurate_path.clone() } else { cfg.fast_model.clone() };
+                        if let Some(fresh) = load(&run_cfg, &path) {
+                            model_reloads += 1;
+                            let engine = match (use_accurate, accurate.as_mut()) {
+                                (true, Some(a)) => {
+                                    *a = fresh;
+                                    a
+                                }
+                                _ => {
+                                    fast = fresh;
+                                    &mut fast
+                                }
+                            };
+                            engine.set_prompt(&hint, &early.join(" "));
+                            result = engine.transcribe(&audio);
+                        }
+                    }
                     let result = result.map(|last| {
                         let mut all = early.clone();
                         all.push(last);

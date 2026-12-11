@@ -387,6 +387,44 @@ pub fn set_double_tap(on: bool) {
     unsafe { (*std::ptr::addr_of_mut!(KEYS)).double_tap = on };
 }
 
+/// The installed hook (HHOOK as usize).
+static HOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Wall-clock seconds at the last refresh tick (to notice the PC slept in between).
+static LAST_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const REFRESH_MS: u32 = 60_000;
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Windows quietly drops a keyboard hook that was slow to answer (it happens when the whole PC stalls, often
+/// right after waking from sleep), and nothing tells the app: the talk keys just stop working until it's
+/// restarted. So once a minute, when no keys are down, the hook is put in again (new one first, then the old
+/// one taken out; both on this thread, so no key is seen twice or missed). Takes microseconds.
+unsafe extern "system" fn refresh_hook(_: HWND, _: u32, _: usize, _: u32) {
+    use std::sync::atomic::Ordering;
+    let now = wall_secs();
+    let slept = now.saturating_sub(LAST_TICK.swap(now, Ordering::Relaxed)) > (REFRESH_MS / 1000 * 3) as u64;
+    let keys = &*std::ptr::addr_of!(KEYS);
+    let any_down =
+        physically_down(&[VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU]);
+    if keys.mode != Mode::Idle || any_down {
+        return; // next minute
+    }
+    let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
+    if new.is_null() {
+        crate::log::note("keyboard hook: couldn't refresh it (kept the old one)");
+        return;
+    }
+    let old = HOOK.swap(new as usize, Ordering::Relaxed);
+    if old != 0 {
+        UnhookWindowsHookEx(old as HHOOK);
+    }
+    if slept {
+        crate::log::note("woke from sleep: keyboard hook refreshed");
+    }
+}
+
 /// Installs the hook and runs the message loop on this thread (the hook needs one). Never returns.
 pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
     TX.set(events).ok();
@@ -395,6 +433,9 @@ pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
     unsafe {
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
         assert!(!h.is_null(), "couldn't install keyboard hook");
+        HOOK.store(h as usize, std::sync::atomic::Ordering::Relaxed);
+        LAST_TICK.store(wall_secs(), std::sync::atomic::Ordering::Relaxed);
+        SetTimer(std::ptr::null_mut(), 0, REFRESH_MS, Some(refresh_hook));
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if crate::fixword::dialog_message(&msg) {
@@ -404,5 +445,5 @@ pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
             DispatchMessageW(&msg);
         }
     }
-    std::process::exit(0)
+    crate::crashlog::exit(0)
 }

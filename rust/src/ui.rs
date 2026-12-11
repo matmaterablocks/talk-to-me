@@ -596,7 +596,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         CMD_LOG => open_path(&crate::config::app_dir().join("talktome-rs.log")),
         CMD_QUIT => {
             remove_tray();
-            std::process::exit(0);
+            crate::crashlog::exit(0);
         }
         _ => {}
     }
@@ -643,7 +643,7 @@ const QUIT_EVENT_NAME: &str = "Global\\TalkToMe_quit";
 /// Removes the tray icon and ends the app.
 pub fn quit() -> ! {
     remove_tray();
-    std::process::exit(0)
+    crate::crashlog::exit(0)
 }
 
 /// One copy at a time: if one is running (this app or the Python one), it's asked to close and this one

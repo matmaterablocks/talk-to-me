@@ -2,10 +2,18 @@
 //! keeps the last second so each take can include `preroll_ms` of audio from before the key press.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const WHISPER_RATE: u32 = 16_000;
+
+/// No audio from the mic for this long means its stream has stalled (Windows delivers every ~10 ms).
+const STALLED_AFTER: Duration = Duration::from_secs(2);
+/// A mic that keeps failing is retried at most this often.
+const RETRY_EVERY: Duration = Duration::from_secs(10);
 
 struct Shared {
     recording: bool,
@@ -13,15 +21,70 @@ struct Shared {
     ring: VecDeque<f32>,
 }
 
+/// Written by the mic's own thread, read by the worker: is the stream still alive?
+#[derive(Default)]
+struct Health {
+    /// Milliseconds since `Recorder::epoch` when audio last arrived.
+    last_data_ms: AtomicU64,
+    /// The stream reported it's finished (mic unplugged, Windows switched the default mic, audio service
+    /// restarted, sleep). cpal never reopens it by itself: the app used to go deaf until it was restarted.
+    broken: AtomicBool,
+    /// Audio glitches (dropped buffers) since the last time they were logged.
+    glitches: AtomicU32,
+    /// Which stream is current: bumped on every reopen.
+    generation: AtomicU32,
+}
+
 pub struct Recorder {
     shared: Arc<Mutex<Shared>>,
-    rate: u32,
-    preroll: usize,
-    _stream: cpal::Stream,
+    health: Arc<Health>,
+    epoch: Instant,
+    rate: Cell<u32>,
+    preroll_ms: u32,
+    stream: RefCell<Option<cpal::Stream>>,
+    opened_at: Cell<Instant>,
+    last_try: Cell<Option<Instant>>,
+    last_glitch_note: Cell<Instant>,
+    /// The last reopen failed (logged once per streak).
+    failing: Cell<bool>,
+    /// How many times the mic was reopened (for the hourly health line).
+    pub reopens: Cell<u32>,
 }
 
 impl Recorder {
     pub fn open(preroll_ms: u32) -> Result<Self, String> {
+        let now = Instant::now();
+        let r = Self {
+            shared: Arc::new(Mutex::new(Shared { recording: false, take: Vec::new(), ring: VecDeque::new() })),
+            health: Arc::new(Health::default()),
+            epoch: now,
+            rate: Cell::new(WHISPER_RATE),
+            preroll_ms,
+            stream: RefCell::new(None),
+            opened_at: Cell::new(now),
+            last_try: Cell::new(None),
+            last_glitch_note: Cell::new(now),
+            failing: Cell::new(false),
+            reopens: Cell::new(0),
+        };
+        r.connect()?;
+        Ok(r)
+    }
+
+    fn preroll(&self) -> usize {
+        let rate = self.rate.get() as usize;
+        (rate * self.preroll_ms as usize / 1000).min(rate)
+    }
+
+    /// Opens a stream on Windows' current default mic (dropping the old one first).
+    fn connect(&self) -> Result<(), String> {
+        // The old stream (if any) is stopped on a helper thread: a stream stuck inside the audio driver must
+        // not hold up the app, and its late audio, if any, is ignored (`generation`).
+        let gen = self.health.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(old) = self.stream.borrow_mut().take() {
+            let _ = std::thread::Builder::new().name("old mic".into()).spawn(move || drop(old));
+        }
+        self.last_try.set(Some(Instant::now()));
         let host = cpal::default_host();
         let device = host.default_input_device().ok_or("no microphone found")?;
         let supported = device.default_input_config().map_err(|e| e.to_string())?;
@@ -31,15 +94,30 @@ impl Recorder {
         let config: cpal::StreamConfig = supported.into();
 
         let ring_len = rate as usize; // 1 s
-        let shared = Arc::new(Mutex::new(Shared {
-            recording: false,
-            take: Vec::with_capacity(rate as usize * 30),
-            ring: VecDeque::with_capacity(ring_len),
-        }));
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.ring = VecDeque::with_capacity(ring_len); // audio from the old mic is stale
+            if s.take.capacity() == 0 {
+                s.take.reserve(rate as usize * 30);
+            }
+        }
+        self.health.broken.store(false, Ordering::Relaxed);
+        self.health.last_data_ms.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
 
         let push = {
-            let shared = shared.clone();
+            let shared = self.shared.clone();
+            let health = self.health.clone();
+            let epoch = self.epoch;
+            let mut boosted = false;
             move |mono: &mut dyn Iterator<Item = f32>| {
+                if health.generation.load(Ordering::Relaxed) != gen {
+                    return; // replaced by a newer stream
+                }
+                if !boosted {
+                    boosted = true;
+                    boost_this_thread();
+                }
+                health.last_data_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
                 let mut s = shared.lock().unwrap();
                 if s.recording {
                     s.take.extend(mono);
@@ -53,11 +131,26 @@ impl Recorder {
                 }
             }
         };
-        let err = |e| crate::log::note(&format!("mic error: {e}"));
+        let err = {
+            let health = self.health.clone();
+            move |e: cpal::Error| match e.kind() {
+                _ if health.generation.load(Ordering::Relaxed) != gen => {} // an old stream winding down
+                // A dropped buffer: the stream carries on. Counted, logged now and then (it used to fill the log).
+                cpal::ErrorKind::Xrun => {
+                    health.glitches.fetch_add(1, Ordering::Relaxed);
+                }
+                // Rerouted by the OS and still running.
+                cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied => {}
+                _ => {
+                    crate::log::note(&format!("mic stream ended: {e}"));
+                    health.broken.store(true, Ordering::Relaxed);
+                }
+            }
+        };
 
         let stream = match format {
             cpal::SampleFormat::F32 => {
-                let push = push.clone();
+                let mut push = push;
                 device.build_input_stream(
                     config,
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
@@ -67,34 +160,101 @@ impl Recorder {
                     None,
                 )
             }
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                config,
-                move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    push(
-                        &mut data
-                            .chunks(channels)
-                            .map(|f| f.iter().map(|&v| v as f32 / 32768.0).sum::<f32>() / channels as f32),
-                    )
-                },
-                err,
-                None,
-            ),
+            cpal::SampleFormat::I16 => {
+                let mut push = push;
+                device.build_input_stream(
+                    config,
+                    move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                        push(
+                            &mut data
+                                .chunks(channels)
+                                .map(|f| f.iter().map(|&v| v as f32 / 32768.0).sum::<f32>() / channels as f32),
+                        )
+                    },
+                    err,
+                    None,
+                )
+            }
             other => return Err(format!("unsupported mic sample format {other:?}")),
         }
         .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-
-        let preroll = (rate as usize * preroll_ms as usize / 1000).min(ring_len);
-        Ok(Self { shared, rate, preroll, _stream: stream })
+        self.rate.set(rate);
+        self.opened_at.set(Instant::now());
+        *self.stream.borrow_mut() = Some(stream);
+        Ok(())
     }
 
-    pub fn start(&self) {
+    /// Why the mic needs reopening, if it does: its stream ended or stopped delivering audio.
+    fn trouble(&self) -> Option<&'static str> {
+        if self.stream.borrow().is_none() {
+            return Some("no mic stream");
+        }
+        if self.health.broken.load(Ordering::Relaxed) {
+            return Some("stream ended");
+        }
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        let quiet_ms = now_ms.saturating_sub(self.health.last_data_ms.load(Ordering::Relaxed));
+        if quiet_ms > STALLED_AFTER.as_millis() as u64 && self.opened_at.get().elapsed() > STALLED_AFTER {
+            return Some("no audio arriving");
+        }
+        None
+    }
+
+    /// Checks the mic is still alive and reopens it on Windows' current default mic if not (after sleep, a
+    /// headset coming or going, or the audio service restarting). Call while idle every couple of seconds,
+    /// and at the start of each take. Costs two atomic reads when all is well. `force`: reopen anyway (the
+    /// PC just woke up). True when the mic is live afterwards.
+    pub fn keep_alive(&self, force: bool) -> bool {
+        if self.shared.lock().unwrap().recording {
+            return true; // never mid-take
+        }
+        let glitches = self.health.glitches.load(Ordering::Relaxed);
+        if glitches > 0 && self.last_glitch_note.get().elapsed() >= Duration::from_secs(600) {
+            self.health.glitches.store(0, Ordering::Relaxed);
+            self.last_glitch_note.set(Instant::now());
+            crate::log::note(&format!("mic: {glitches} audio glitches (dropped buffers) since the last note"));
+        }
+        let why = match (force, self.trouble()) {
+            (_, Some(why)) => why,
+            (true, None) => "woke from sleep",
+            (false, None) => return true,
+        };
+        if !force && self.last_try.get().is_some_and(|t| t.elapsed() < RETRY_EVERY) {
+            return self.stream.borrow().is_some(); // tried a moment ago; don't hammer it
+        }
+        let t = Instant::now();
+        match self.connect() {
+            Ok(()) => {
+                self.failing.set(false);
+                self.reopens.set(self.reopens.get() + 1);
+                crate::log::note(&format!(
+                    "mic reopened ({why}) in {:.2} s at {} Hz",
+                    t.elapsed().as_secs_f32(),
+                    self.rate.get()
+                ));
+                true
+            }
+            Err(e) => {
+                if !self.failing.replace(true) {
+                    crate::log::note(&format!("mic couldn't reopen ({why}): {e}; retrying every 10 s"));
+                }
+                false
+            }
+        }
+    }
+
+    /// Starts a take. False when there's no working mic (it was checked, and reopened if it had died).
+    pub fn start(&self) -> bool {
+        let live = self.keep_alive(false);
+        let preroll = self.preroll();
         let mut s = self.shared.lock().unwrap();
-        let skip = s.ring.len().saturating_sub(self.preroll);
+        let skip = s.ring.len().saturating_sub(preroll);
         let pre: Vec<f32> = s.ring.iter().skip(skip).copied().collect();
         s.take.clear();
         s.take.extend(pre);
         s.recording = true;
+        live
     }
 
     /// True when the end of the take so far is as quiet as this take's pauses: you'd finished talking
@@ -102,10 +262,10 @@ impl Recorder {
     pub fn quiet_now(&self) -> bool {
         let tail: Vec<f32> = {
             let s = self.shared.lock().unwrap();
-            let keep = (self.rate as usize * 20).min(s.take.len());
+            let keep = (self.rate.get() as usize * 20).min(s.take.len());
             s.take[s.take.len() - keep..].to_vec()
         };
-        quiet_at_end(&tail, self.rate)
+        quiet_at_end(&tail, self.rate.get())
     }
 
     /// Ends the take and returns it as 16 kHz mono, ready for whisper.cpp.
@@ -121,8 +281,8 @@ impl Recorder {
             s.recording = false;
             std::mem::take(&mut s.take)
         };
-        let total = (take.len() as u64 * WHISPER_RATE as u64 / self.rate as u64) as usize;
-        (resample(&take[from.min(take.len())..], self.rate, WHISPER_RATE), total)
+        let total = (take.len() as u64 * WHISPER_RATE as u64 / self.rate.get() as u64) as usize;
+        (resample(&take[from.min(take.len())..], self.rate.get(), WHISPER_RATE), total)
     }
 
     /// Long takes: where to cut off the audio not yet sent (from `start` on) for a pass while you keep
@@ -133,17 +293,17 @@ impl Recorder {
         if !s.recording {
             return None;
         }
-        find_cut(&s.take[start.min(s.take.len())..], self.rate).map(|cut| start + cut)
+        find_cut(&s.take[start.min(s.take.len())..], self.rate.get()).map(|cut| start + cut)
     }
 
     /// The last `max_secs` of the take, not earlier than `from`, as 16 kHz mono (live preview).
     pub fn recent(&self, from: usize, max_secs: f32) -> Vec<f32> {
         let part: Vec<f32> = {
             let s = self.shared.lock().unwrap();
-            let start = s.take.len().saturating_sub((max_secs * self.rate as f32) as usize).max(from);
+            let start = s.take.len().saturating_sub((max_secs * self.rate.get() as f32) as usize).max(from);
             s.take[start.min(s.take.len())..].to_vec()
         };
-        resample(&part, self.rate, WHISPER_RATE)
+        resample(&part, self.rate.get(), WHISPER_RATE)
     }
 
     /// Audio between two positions from `next_cut`, as 16 kHz mono.
@@ -153,7 +313,20 @@ impl Recorder {
             let to = to.min(s.take.len());
             s.take[from.min(to)..to].to_vec()
         };
-        resample(&part, self.rate, WHISPER_RATE)
+        resample(&part, self.rate.get(), WHISPER_RATE)
+    }
+}
+
+/// The mic's thread hands each buffer over in microseconds, but at normal priority a busy CPU (a long
+/// transcription, a build) can keep it waiting long enough for Windows to drop audio. Same as what cpal's
+/// optional "realtime" feature does.
+fn boost_this_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     }
 }
 

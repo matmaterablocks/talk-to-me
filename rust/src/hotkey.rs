@@ -5,6 +5,7 @@
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -60,6 +61,11 @@ enum Mode {
     Armed,
     /// Listening with the keys up until any key or click.
     HandsFree,
+    /// A talk key just went up: confirmed RELEASE_CONFIRM_MS later (still listening meanwhile). Windows (or a
+    /// keyboard utility) now and then reports a key-up for a key that's still held; that used to end the take
+    /// while you were still talking, so only the first part was typed. Port of the Python app's
+    /// _confirm_release.
+    Releasing,
 }
 
 struct Keys {
@@ -75,6 +81,8 @@ struct Keys {
     /// The key that stopped hands-free: its key-up is kept from the app too.
     swallowed: u16,
     timer: usize,
+    /// Event time (ms) of the key-up being confirmed (Mode::Releasing).
+    released_at: u32,
     /// Hands-free: the talk keys have been let go since it started (so pressing them again stops it).
     combo_released: bool,
     /// Talk keys still down after they stopped a hands-free take: no new take until they're let go.
@@ -104,6 +112,7 @@ static mut KEYS: Keys = Keys {
     lone_mod: 0,
     swallowed: 0,
     timer: 0,
+    released_at: 0,
     combo_released: false,
     wait_release: false,
     win_used: false,
@@ -166,6 +175,33 @@ unsafe extern "system" fn armed_expired(_: HWND, _: u32, id: usize, _: u32) {
             emit(Event::Cancel); // just a quick tap
         }
     }
+}
+
+const RELEASE_CONFIRM_MS: u32 = 50;
+/// Milliseconds between the talk keys going up and the Stop event (the worker counts its tail from the key-up).
+pub static STOP_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "system" fn confirm_release(_: HWND, _: u32, id: usize, _: u32) {
+    KillTimer(std::ptr::null_mut(), id);
+    let keys = &mut *std::ptr::addr_of_mut!(KEYS);
+    if keys.timer != id {
+        return;
+    }
+    keys.timer = 0;
+    if keys.mode != Mode::Releasing {
+        return;
+    }
+    // Outside the hook, GetAsyncKeyState is reliable: both keys really still down means the key-up was false.
+    if physically_down(&[VK_LCONTROL, VK_RCONTROL]) && physically_down(&[VK_LWIN, VK_RWIN]) {
+        keys.ctrl = true;
+        keys.win = true;
+        keys.mode = Mode::Held;
+        crate::log::note("ignored a false key-up (talk keys still held)");
+        return;
+    }
+    keys.mode = Mode::Idle;
+    STOP_DELAY_MS.store(GetTickCount().wrapping_sub(keys.released_at), std::sync::atomic::Ordering::Relaxed);
+    emit(Event::Stop);
 }
 
 unsafe fn end_hands_free(keys: &mut Keys, ev: Event) {
@@ -287,8 +323,14 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
                     keys.mode = Mode::Armed;
                     keys.timer = SetTimer(std::ptr::null_mut(), 0, DOUBLE_TAP_MS, Some(armed_expired));
                 } else {
-                    keys.mode = Mode::Idle;
-                    emit(Event::Stop);
+                    keys.mode = Mode::Releasing;
+                    keys.released_at = time;
+                    keys.timer = SetTimer(std::ptr::null_mut(), 0, RELEASE_CONFIRM_MS, Some(confirm_release));
+                    if keys.timer == 0 {
+                        keys.mode = Mode::Idle;
+                        STOP_DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+                        emit(Event::Stop);
+                    }
                 }
             } else if keys.shift && !keys.toggled {
                 keys.toggled = true; // once per press
@@ -297,6 +339,17 @@ unsafe fn on_key(vk: u16, down: bool, time: u32) -> bool {
                 keys.scratch = true;
                 send_mask(); // keep Alt from opening the focused app's menu bar
                 emit(Event::ToScratch);
+            }
+        }
+        Mode::Releasing => {
+            if combo {
+                // The key came straight back (its auto-repeat): the key-up was false. Keep listening.
+                if keys.timer != 0 {
+                    KillTimer(std::ptr::null_mut(), keys.timer);
+                    keys.timer = 0;
+                }
+                keys.mode = Mode::Held;
+                crate::log::note("ignored a false key-up (key came straight back)");
             }
         }
         Mode::Armed => {
@@ -387,6 +440,44 @@ pub fn set_double_tap(on: bool) {
     unsafe { (*std::ptr::addr_of_mut!(KEYS)).double_tap = on };
 }
 
+/// The installed hook (HHOOK as usize).
+static HOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Wall-clock seconds at the last refresh tick (to notice the PC slept in between).
+static LAST_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const REFRESH_MS: u32 = 60_000;
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Windows quietly drops a keyboard hook that was slow to answer (it happens when the whole PC stalls, often
+/// right after waking from sleep), and nothing tells the app: the talk keys just stop working until it's
+/// restarted. So once a minute, when no keys are down, the hook is put in again (new one first, then the old
+/// one taken out; both on this thread, so no key is seen twice or missed). Takes microseconds.
+unsafe extern "system" fn refresh_hook(_: HWND, _: u32, _: usize, _: u32) {
+    use std::sync::atomic::Ordering;
+    let now = wall_secs();
+    let slept = now.saturating_sub(LAST_TICK.swap(now, Ordering::Relaxed)) > (REFRESH_MS / 1000 * 3) as u64;
+    let keys = &*std::ptr::addr_of!(KEYS);
+    let any_down =
+        physically_down(&[VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU]);
+    if keys.mode != Mode::Idle || any_down {
+        return; // next minute
+    }
+    let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
+    if new.is_null() {
+        crate::log::note("keyboard hook: couldn't refresh it (kept the old one)");
+        return;
+    }
+    let old = HOOK.swap(new as usize, Ordering::Relaxed);
+    if old != 0 {
+        UnhookWindowsHookEx(old as HHOOK);
+    }
+    if slept {
+        crate::log::note("woke from sleep: keyboard hook refreshed");
+    }
+}
+
 /// Installs the hook and runs the message loop on this thread (the hook needs one). Never returns.
 pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
     TX.set(events).ok();
@@ -395,6 +486,9 @@ pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
     unsafe {
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
         assert!(!h.is_null(), "couldn't install keyboard hook");
+        HOOK.store(h as usize, std::sync::atomic::Ordering::Relaxed);
+        LAST_TICK.store(wall_secs(), std::sync::atomic::Ordering::Relaxed);
+        SetTimer(std::ptr::null_mut(), 0, REFRESH_MS, Some(refresh_hook));
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if crate::fixword::dialog_message(&msg) {
@@ -404,5 +498,5 @@ pub fn run(events: Sender<Event>, double_tap: bool) -> ! {
             DispatchMessageW(&msg);
         }
     }
-    std::process::exit(0)
+    crate::crashlog::exit(0)
 }

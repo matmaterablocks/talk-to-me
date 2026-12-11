@@ -64,6 +64,19 @@ impl Transcriber {
         self.prompt = prompt_text(if hint.is_empty() { &self.base_prompt } else { hint }, context);
     }
 
+    /// The same take again without the prompt (word list + context), for a result that came out far too short
+    /// for its length: a prompt can tip Whisper into writing a word or two from it and stopping. None when there
+    /// was no prompt (it would come out the same).
+    pub fn transcribe_without_prompt(&mut self, audio: &[f32]) -> Option<Result<String, String>> {
+        if self.prompt.is_empty() {
+            return None;
+        }
+        let prompt = std::mem::take(&mut self.prompt);
+        let r = self.transcribe(audio);
+        self.prompt = prompt;
+        Some(r)
+    }
+
     pub fn transcribe(&mut self, audio: &[f32]) -> Result<String, String> {
         use crate::repeats::{self, Repeat};
         let prompt = std::mem::take(&mut self.prompt);
@@ -256,6 +269,10 @@ impl Transcriber {
     pub fn pulse(&mut self) {}
 
     pub fn set_prompt(&mut self, _: &str, _: &str) {}
+
+    pub fn transcribe_without_prompt(&mut self, _: &[f32]) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// gpu_device -1 (auto): the first dedicated graphics card, else the first GPU of any kind. whisper.cpp's own

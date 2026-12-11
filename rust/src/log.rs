@@ -23,9 +23,10 @@ pub fn note(msg: &str) {
 
 /// `early_parts`: long takes, passes done while you were still talking (`stt_s` is only the last one).
 /// `total_s`: from letting go to Ctrl+V being sent (since 12/8; earlier logs also counted the 0.25 s clipboard wait).
-pub fn take(audio_s: f32, early_parts: usize, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32) {
+/// `words`: how many words were pasted (a count only), so a take cut short (few words for a long take) shows up.
+pub fn take(audio_s: f32, early_parts: usize, model: &str, skipped_tail: bool, stt_s: f32, total_s: f32, words: usize) {
     append(&format!(
-        "take {audio_s:.1}s {model:8} tail {} transcribe {stt_s:.2}s release->pasted {total_s:.2}s{}",
+        "take {audio_s:.1}s {model:8} tail {} transcribe {stt_s:.2}s release->pasted {total_s:.2}s words {words}{}",
         if skipped_tail { "skipped" } else { "kept   " },
         if early_parts > 0 { format!(" early parts {early_parts}") } else { String::new() }
     ));

@@ -537,7 +537,13 @@ fn main() {
                     }
                 }
                 hotkey::Event::Stop | hotkey::Event::StopHandsFree => {
-                    let released = Instant::now();
+                    // Counted from the key-up itself: the hook holds Stop back ~50 ms to rule out a false key-up,
+                    // which overlaps the release tail instead of adding to it.
+                    let mut released = Instant::now();
+                    if matches!(ev, hotkey::Event::Stop) {
+                        let ms = hotkey::STOP_DELAY_MS.swap(0, Ordering::Relaxed).min(150);
+                        released = released.checked_sub(Duration::from_millis(ms as u64)).unwrap_or(released);
+                    }
                     // Hands-free ends on a key or click you reach for after you've finished talking: no tail.
                     let tail = if matches!(ev, hotkey::Event::StopHandsFree) { 0 } else { cfg.release_tail_ms as u64 };
                     hands_free = false;
@@ -678,6 +684,7 @@ fn main() {
                                 skipped_tail,
                                 stt_s,
                                 sent.map(|t| (t - released).as_secs_f32()).unwrap_or(-1.0),
+                                text.split_whitespace().count(),
                             );
                         }
                         Ok(_) => {}

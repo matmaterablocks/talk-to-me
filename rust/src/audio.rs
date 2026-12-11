@@ -203,9 +203,9 @@ impl Recorder {
 
     /// Checks the mic is still alive and reopens it on Windows' current default mic if not (after sleep, a
     /// headset coming or going, or the audio service restarting). Call while idle every couple of seconds,
-    /// and at the start of each take. Costs two atomic reads when all is well. `force`: reopen anyway (the
-    /// PC just woke up). True when the mic is live afterwards.
-    pub fn keep_alive(&self, force: bool) -> bool {
+    /// and at the start of each take. Costs two atomic reads when all is well. `force`: reopen anyway, and why
+    /// (the PC just woke up, a take came out garbled, a long idle stretch). True when the mic is live afterwards.
+    pub fn keep_alive(&self, force: Option<&'static str>) -> bool {
         if self.shared.lock().unwrap().recording {
             return true; // never mid-take
         }
@@ -217,10 +217,10 @@ impl Recorder {
         }
         let why = match (force, self.trouble()) {
             (_, Some(why)) => why,
-            (true, None) => "woke from sleep",
-            (false, None) => return true,
+            (Some(why), None) => why,
+            (None, None) => return true,
         };
-        if !force && self.last_try.get().is_some_and(|t| t.elapsed() < RETRY_EVERY) {
+        if force.is_none() && self.last_try.get().is_some_and(|t| t.elapsed() < RETRY_EVERY) {
             return self.stream.borrow().is_some(); // tried a moment ago; don't hammer it
         }
         let t = Instant::now();
@@ -244,9 +244,14 @@ impl Recorder {
         }
     }
 
+    /// How long ago the mic stream was (re)opened.
+    pub fn opened_ago(&self) -> Duration {
+        self.opened_at.get().elapsed()
+    }
+
     /// Starts a take. False when there's no working mic (it was checked, and reopened if it had died).
     pub fn start(&self) -> bool {
-        let live = self.keep_alive(false);
+        let live = self.keep_alive(None);
         let preroll = self.preroll();
         let mut s = self.shared.lock().unwrap();
         let skip = s.ring.len().saturating_sub(preroll);
@@ -315,6 +320,48 @@ impl Recorder {
         };
         resample(&part, self.rate.get(), WHISPER_RATE)
     }
+}
+
+/// The last take's audio (16 kHz mono), kept in memory only, so Save my last recording can write it out
+/// when you ask. Replaced by each take; never written anywhere on its own.
+pub static LAST_TAKE: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+
+/// Writes the last take as a 16-bit 16 kHz mono WAV. False if there's no take yet.
+pub fn save_last_take(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Write;
+    let audio = LAST_TAKE.lock().unwrap().clone();
+    if audio.is_empty() {
+        return Ok(false);
+    }
+    let data_len = (audio.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&WHISPER_RATE.to_le_bytes());
+    out.extend_from_slice(&(WHISPER_RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for x in audio {
+        out.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::File::create(path)?.write_all(&out)?;
+    Ok(true)
+}
+
+/// (peak, RMS) of a take: for the log, so a take that was silent or only noise shows up as such.
+pub fn levels(audio: &[f32]) -> (f32, f32) {
+    if audio.is_empty() {
+        return (0.0, 0.0);
+    }
+    let peak = audio.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let rms = (audio.iter().map(|x| x * x).sum::<f32>() / audio.len() as f32).sqrt();
+    (peak, rms)
 }
 
 /// The mic's thread hands each buffer over in microseconds, but at normal priority a busy CPU (a long
@@ -430,6 +477,17 @@ mod tests {
         assert!(super::quiet_at_end(&a, rate));
         let b: Vec<f32> = (0..rate * 2).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect();
         assert!(!super::quiet_at_end(&b, rate)); // still talking at release
+    }
+
+    #[test]
+    fn saves_a_wav() {
+        *super::LAST_TAKE.lock().unwrap() = vec![0.5f32; 1600];
+        let path = std::env::temp_dir().join("ttm-test-take.wav");
+        assert!(super::save_last_take(&path).unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 44 + 3200);
+        assert_eq!(&bytes[..4], b"RIFF");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

@@ -432,6 +432,7 @@ const CMD_CHECK_UPDATES: usize = 19;
 const CMD_INSTALL_UPDATE: usize = 20;
 const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
+const CMD_SAVE_TAKE: usize = 22;
 
 /// What you can say (same list as the Python app's tray).
 const VOICE_HINTS: [(&str, &str); 11] = [
@@ -537,6 +538,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     separator(more);
     item(more, CMD_SETTINGS, "Edit settings file (restart to apply)", false, true);
     item(more, CMD_LOG, "Open log", false, true);
+    item(more, CMD_SAVE_TAKE, "Save my last recording (to send for help)", false, true);
     submenu("More settings", more);
     separator(m);
     let ready = crate::update::READY.lock().ok().and_then(|r| r.clone());
@@ -594,6 +596,29 @@ unsafe fn tray_menu(hwnd: HWND) {
         CMD_SCRATCH => crate::scratch::show(),
         CMD_SETTINGS => open_path(&crate::config::path()),
         CMD_LOG => open_path(&crate::config::app_dir().join("talktome-rs.log")),
+        CMD_SAVE_TAKE => {
+            // Only now, because you asked: the last take's audio is otherwise kept in memory only.
+            let path = crate::config::app_dir().join("last-recording.wav");
+            match crate::audio::save_last_take(&path) {
+                Ok(true) => {
+                    let args = wide(&format!("/select,\"{}\"", path.display()));
+                    let exe = wide("explorer.exe");
+                    ShellExecuteW(
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                        exe.as_ptr(),
+                        args.as_ptr(),
+                        std::ptr::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+                Ok(false) => flash("Nothing recorded yet", AMBER, 2500),
+                Err(e) => {
+                    crate::log::note(&format!("couldn't save the last recording: {e}"));
+                    flash("Couldn't save the recording (see the log)", AMBER, 3000);
+                }
+            }
+        }
         CMD_QUIT => {
             remove_tray();
             crate::crashlog::exit(0);

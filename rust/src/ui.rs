@@ -433,6 +433,7 @@ const CMD_INSTALL_UPDATE: usize = 20;
 const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
 const CMD_SAVE_TAKE: usize = 22;
+const CMD_RESTART: usize = 23;
 
 /// What you can say (same list as the Python app's tray).
 const VOICE_HINTS: [(&str, &str); 11] = [
@@ -546,6 +547,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         item(m, CMD_INSTALL_UPDATE, &format!("Install update {v} (restarts Talk To Me)"), false, true);
     }
     item(m, 0, &format!("Talk To Me {}", crate::update::VERSION), false, false);
+    item(m, CMD_RESTART, "Restart Talk To Me", false, true);
     item(m, CMD_QUIT, "Quit Talk To Me", false, true);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -618,6 +620,10 @@ unsafe fn tray_menu(hwnd: HWND) {
                     flash("Couldn't save the recording (see the log)", AMBER, 3000);
                 }
             }
+        }
+        CMD_RESTART => {
+            crate::log::note("restart from the tray");
+            crate::crashlog::restart(false); // the new copy closes this one
         }
         CMD_QUIT => {
             remove_tray();

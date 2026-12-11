@@ -83,6 +83,31 @@ fn relaunch(why: &str) {
     }
 }
 
+/// Starts a fresh copy of the app, which closes this one as it starts (the same hand-over as opening the app
+/// again). `quiet`: the new copy shows nothing while it loads (the automatic restart while you're away).
+pub fn restart(quiet: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut cmd = std::process::Command::new(exe);
+    if quiet {
+        cmd.env(QUIET_ENV, "1");
+    }
+    match cmd.spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            crate::log::note(&format!("couldn't restart: {e}"));
+            false
+        }
+    }
+}
+
+const QUIET_ENV: &str = "TTM_QUIET_START";
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when this copy was started by the automatic restart (no loading notices).
+pub fn quiet_start() -> bool {
+    QUIET.load(Ordering::SeqCst)
+}
+
 extern "C" fn on_exit() {
     relaunch("exit");
 }
@@ -166,6 +191,8 @@ pub fn install() {
     let count = std::env::var(RELAUNCH_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     RESTARTS.store(count, Ordering::SeqCst);
     std::env::remove_var(RELAUNCH_ENV);
+    QUIET.store(std::env::var_os(QUIET_ENV).is_some(), Ordering::SeqCst);
+    std::env::remove_var(QUIET_ENV);
     unsafe {
         AddVectoredExceptionHandler(1, handler);
         SetUnhandledExceptionFilter(Some(on_unhandled));

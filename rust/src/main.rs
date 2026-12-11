@@ -77,6 +77,18 @@ fn new_click(was: &mut [bool; 3]) -> bool {
     clicked
 }
 
+/// How long since the last keyboard or mouse input anywhere in Windows.
+#[cfg(windows)]
+fn user_idle() -> std::time::Duration {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(info.dwTime) as u64)
+}
+
 /// Whether the Accurate model is loaded (it can arrive after start, once downloaded).
 #[cfg(windows)]
 static HAS_ACCURATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -117,7 +129,13 @@ fn main() {
         log::note(&format!(
             "Talk To Me (Rust) {} starting{}",
             update::VERSION,
-            if crashlog::was_relaunched() { " (restarted itself after stopping unexpectedly)" } else { "" }
+            if crashlog::was_relaunched() {
+                " (restarted itself after stopping unexpectedly)"
+            } else if crashlog::quiet_start() {
+                " (fresh start while you were away)"
+            } else {
+                ""
+            }
         ));
         // A dedicated graphics card runs both models; without one everything runs on the CPU through Fast
         // (Accurate's big model takes several seconds a take on a CPU).
@@ -152,7 +170,9 @@ fn main() {
                 }
             }
         }
-        ui::show("Loading speech model...", ui::AMBER);
+        if !crashlog::quiet_start() {
+            ui::show("Loading speech model...", ui::AMBER);
+        }
         let Some(mut fast) = load(&run_cfg, &cfg.fast_model) else {
             ui::show("Talk To Me: speech model didn't load (see the log)", ui::AMBER);
             std::thread::sleep(Duration::from_secs(8));
@@ -317,6 +337,7 @@ fn main() {
         let mut model_reloads = 0u32;
         // A take came out far too short (Some(was it Accurate)): refresh the mic and that model while idle.
         let mut suspect: Option<bool> = None;
+        let mut restart_tried: Option<Instant> = None;
         let mut last_take_at = Instant::now();
         let mut models_loaded_at = Instant::now();
         // Loads a model again on a fresh GPU context and swaps it in (the old one stays until the new one loads).
@@ -473,6 +494,24 @@ fn main() {
                         let slept = now.duration_since(last_idle_tick).map(|d| d.as_secs() > 30).unwrap_or(false);
                         last_idle_tick = now;
                         let idle = last_take_at.elapsed();
+                        // Every few hours, once you've stepped away (no take for 15 min and no keyboard or mouse for
+                        // 10), the whole app quietly starts afresh, like turning it off and on: whatever went stale
+                        // (mic, GPU, Windows' hooks) starts new. It takes a few seconds and shows nothing.
+                        if cfg.auto_restart_hours > 0.0
+                            && started.elapsed().as_secs_f32() >= cfg.auto_restart_hours * 3600.0
+                            && idle >= Duration::from_secs(15 * 60)
+                            && user_idle() >= Duration::from_secs(10 * 60)
+                            && restart_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(600))
+                        {
+                            log::note(&format!(
+                                "fresh start while you're away (up {:.1} h); {}",
+                                started.elapsed().as_secs_f32() / 3600.0,
+                                health::line(started.elapsed(), takes, mic.reopens.get(), model_reloads)
+                            ));
+                            restart_tried = Some(Instant::now());
+                            crashlog::restart(true);
+                            continue; // the new copy closes this one as it starts
+                        }
                         if let Some(was_accurate) = suspect.take() {
                             mic.keep_alive(Some("a take came out too short"));
                             if reload(was_accurate, &mut fast, &mut accurate) {

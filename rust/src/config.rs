@@ -35,6 +35,9 @@ pub struct Config {
     pub keep_gpu_awake: bool,
     /// Pause between keep-awake passes while the keys are held (lower = GPU stays clocked higher).
     pub keep_awake_gap_ms: u64,
+    /// Restart the whole app quietly every this many hours, once you've stepped away (no take for 15 min, no
+    /// keyboard or mouse for 10). 0 = never.
+    pub auto_restart_hours: f32,
     /// Seconds counter in the Listening pill while you talk (testing aid, off by default).
     pub show_timer: bool,
     /// Double-tap the talk keys (or Ctrl+Win+Space) for hands-free: listens until any key or click,
@@ -92,6 +95,7 @@ impl Default for Config {
             gpu_device: -1,
             keep_gpu_awake: true,
             keep_awake_gap_ms: 20,
+            auto_restart_hours: 3.0,
             show_timer: false,
             double_tap_handsfree: true,
             tap_limit_minutes: 5.0,

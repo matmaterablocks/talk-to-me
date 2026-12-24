@@ -49,6 +49,9 @@ jobs:
       - if: matrix.backend == 'vulkan'
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
+          # Pinned (2.0.3 was built with it): with 1.4.370.0 whisper.cpp's set_rows_*_rte shaders are missing
+          # and TalkToMe.exe doesn't link.
+          vulkan_version: 1.4.363.1
           install_runtime: false
           cache: true
           stripdown: true

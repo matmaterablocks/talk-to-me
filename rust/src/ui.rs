@@ -434,7 +434,7 @@ const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
 const CMD_SAVE_TAKE: usize = 22;
 const CMD_RESTART: usize = 23;
-const CMD_TALK_KEYS: usize = 24;
+const CMD_TALK_KEYS: usize = 25; // 24 is Light mode (PR 33)
 
 /// What you can say (same list as the Python app's tray).
 const VOICE_HINTS: [(&str, &str); 11] = [

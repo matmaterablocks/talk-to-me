@@ -31,7 +31,7 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 2.0.0 to 2.0.1
 - **Talk:** hold Ctrl+Win and talk. A small "Listening" pill appears at the bottom of the screen. Release to paste. Say "new line" or "new paragraph" for line breaks. Filler words (um, uh) are removed.
 - **Shortcuts still work:** pressing another key while holding (e.g. Ctrl+Win+Left) cancels dictation.
 - **Accurate or Fast:** **Ctrl+Win+Shift** flips between them, and the Listening pill shows ⚡ in Fast. In Accurate, phrases under 3 s still go through Fast, because they come out the same and appear sooner. **More settings > Full accurate** uses Accurate for everything.
-- **Light or Fast without a graphics card:** the app picks one for the PC it's on. Change it with tray > Speed, or Ctrl+Win+Shift. Light is quicker and makes a few more mistakes.
+- **Light or Fast without a graphics card:** the app picks one for the PC it's on. Change it with tray > Speed, or Ctrl+Win+Shift. Light is about 4 times quicker on short takes, and gets one or two more words in a hundred wrong (more with background noise).
 - **Hands-free:** double-tap Ctrl+Win, or press Ctrl+Win+Space. It keeps listening with no keys held.
   - To stop and paste, press any key (that key isn't typed), click anywhere, or tap Ctrl+Win again.
   - Esc throws the take away.

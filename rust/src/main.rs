@@ -67,11 +67,12 @@ fn pick_accurate(cfg: &config::Config, have_accurate: bool, samples: usize) -> b
 /// A CPU that needs longer than this for a short take with Fast gets Light instead (light = "auto").
 /// Two-core tablets need several seconds; a six-core laptop about 1 s.
 #[cfg_attr(not(windows), allow(dead_code))]
-const SLOW_CPU_SECONDS: f32 = 2.0;
+const SLOW_CPU_SECONDS: f32 = 1.5;
 
-/// How much longer Fast's model takes than Light's on the same CPU, to judge a PC before Fast is downloaded.
+/// How much longer Fast takes than Light on a short take on the same CPU (1.70 s vs 0.38 s on two cores of an
+/// EPYC 7763), to judge a PC before Fast is downloaded.
 #[cfg_attr(not(windows), allow(dead_code))]
-const FAST_VS_LIGHT: f32 = 3.0;
+const FAST_VS_LIGHT: f32 = 4.5;
 
 /// Without a graphics card: Light (true) or Fast (false). None: "auto" and this CPU hasn't been timed yet.
 #[cfg_attr(not(windows), allow(dead_code))]

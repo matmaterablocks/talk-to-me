@@ -106,7 +106,9 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    Python. Script installs get packaging/handover/talktome.py in TalkToMe.zip, which runs the new installer.
    build-rust.yml tests install over Python 1.1.1, first start, restart, update, uninstall. Not done: code signing.)
 10. **Not ported** (Python-only features dropped in 2.0 unless asked for): optional Claude cleanup, Train on my
-    voice / Read aloud, shortcut hints panel, tap to toggle, custom talk keys, choosing a microphone, type mode.
+    voice / Read aloud, shortcut hints panel, tap to toggle, choosing a microphone, type mode.
+11. ~~Custom talk keys~~ (done: tray > More settings > Choose talk keys...; rules in rust/src/keys.rs, window in
+    keypick.rs. A main key is swallowed in the hook, which is what makes it win over other programs' shortcuts.)
 
 ## Stays in Python for now
 

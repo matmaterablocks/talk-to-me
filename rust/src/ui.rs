@@ -434,6 +434,7 @@ const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
 const CMD_SAVE_TAKE: usize = 22;
 const CMD_RESTART: usize = 23;
+const CMD_TALK_KEYS: usize = 24;
 
 /// What you can say (same list as the Python app's tray).
 const VOICE_HINTS: [(&str, &str); 11] = [
@@ -494,9 +495,16 @@ unsafe fn tray_menu(hwnd: HWND) {
     let separator = |menu: HMENU| {
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     };
-    item(m, 0, "Hold Ctrl + Win to talk", false, false);
+    let talk = crate::hotkey::talk_keys(); // this is the hook's own thread
+    let keys = talk.label();
+    // "Speed (Ctrl+Win+Shift)": only when Shift / Alt aren't talk keys themselves.
+    let plus = |name: &str, extra: &str, free: bool| match free {
+        true => format!("{name} ({}+{extra})", keys.replace(" + ", "+")),
+        false => name.to_string(),
+    };
+    item(m, 0, &format!("Hold {keys} to talk"), false, false);
     if st.double_tap {
-        item(m, 0, "Double-tap Ctrl + Win: hands-free (any key pastes)", false, false);
+        item(m, 0, &format!("Double-tap {keys}: hands-free (any key pastes)"), false, false);
     }
     let note = ACCURATE_NOTE.lock().map(|n| n.clone()).unwrap_or_default();
     let accurate_label = if st.has_accurate || note.is_empty() {
@@ -506,7 +514,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     };
     item(speed, CMD_ACCURATE, &accurate_label, !st.fast, st.has_accurate);
     item(speed, CMD_FAST, "Fast", st.fast, true);
-    submenu("Speed (Ctrl+Win+Shift)", speed);
+    submenu(&plus("Speed", "Shift", talk.shift_is_extra()), speed);
     item(m, CMD_PAUSED, "Paused", st.paused, true);
     separator(m);
     item(voice, CMD_FORMATTING, "Voice formatting (bullets, bold)", st.voice_formatting, true);
@@ -522,10 +530,12 @@ unsafe fn tray_menu(hwnd: HWND) {
     item(words, CMD_EDIT_WORDS, "Edit word list (names, jargon)", false, true);
     item(words, CMD_EDIT_FIXES, "Edit auto-fixes", false, true);
     submenu("My words", words);
-    item(m, CMD_SCRATCH, "Scratchpad (hold Ctrl+Win+Alt)", false, true);
+    item(m, CMD_SCRATCH, &plus("Scratchpad", "Alt", talk.alt_is_extra()), false, true);
     separator(m);
+    item(more, CMD_TALK_KEYS, &format!("Choose talk keys ({keys})..."), false, true);
+    separator(more);
     item(more, CMD_FULL, "Full accurate (Accurate for short phrases too)", st.full_accurate, st.has_accurate);
-    item(more, CMD_DOUBLE_TAP, "Double-tap Ctrl + Win for hands-free", st.double_tap, true);
+    item(more, CMD_DOUBLE_TAP, &format!("Double-tap {keys} for hands-free"), st.double_tap, true);
     item(more, CMD_SAME_WINDOW, "Paste back where I started talking", st.same_window, true);
     item(more, CMD_LIVE_PREVIEW, "Show words as I talk (takes over 20 s)", st.live_preview, true);
     separator(more);
@@ -584,6 +594,7 @@ unsafe fn tray_menu(hwnd: HWND) {
                 "Talk To Me \u{2014} Accurate"
             });
         }
+        CMD_TALK_KEYS => crate::keypick::show(),
         CMD_FIX_WORD => crate::fixword::show(),
         CMD_EDIT_WORDS => {
             if let Some(l) = lists {
@@ -822,5 +833,6 @@ pub fn init() {
         Shell_NotifyIconW(NIM_ADD, &nid);
         crate::scratch::init(inst);
         crate::fixword::init(inst);
+        crate::keypick::init(inst);
     }
 }

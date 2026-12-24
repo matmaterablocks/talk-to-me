@@ -1,4 +1,4 @@
-//! Talk To Me (Rust). Hold Ctrl+Win, speak, release: the words are pasted where you were typing.
+//! Talk To Me (Rust). Hold the talk keys (Ctrl+Win unless you choose others), speak, release: the words are pasted where you were typing.
 //!
 //! See docs/RUST-PORT.md for how it compares with the Python app it replaces.
 
@@ -9,6 +9,7 @@ mod bench;
 mod config;
 #[cfg(windows)]
 mod health;
+mod keys;
 mod log;
 mod migrate;
 mod repeats;
@@ -21,6 +22,8 @@ mod crashlog;
 mod fixword;
 #[cfg(windows)]
 mod hotkey;
+#[cfg(windows)]
+mod keypick;
 #[cfg(windows)]
 mod models;
 #[cfg(windows)]
@@ -119,6 +122,7 @@ fn main() {
 
     let first_cfg = config::load();
     let double_tap = first_cfg.double_tap_handsfree;
+    let talk_keys = config::talk_keys(&first_cfg);
     update::AUTO.store(first_cfg.auto_update, std::sync::atomic::Ordering::Relaxed);
     update::start(first_cfg.update_repo.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -255,7 +259,7 @@ fn main() {
         let mut held_since: Option<Instant> = None;
         let mut shown_secs = 0u64;
         let mut hands_free = false;
-        let mut to_scratch = false; // Ctrl+Win+Alt: this take goes to the scratchpad
+        let mut to_scratch = false; // Alt with the talk keys: this take goes to the scratchpad
         let pill_color = |scratch: bool| if scratch { ui::GREEN } else { ui::CORAL };
         // Mouse buttons are polled while hands-free (a few microseconds; no mouse hook needed).
         let mut buttons = [false; 3];
@@ -611,6 +615,11 @@ fn main() {
                     config::save(&cfg);
                     publish(&cfg);
                 }
+                hotkey::Event::TalkKeys(keys) => {
+                    log::note(&format!("talk keys are now {keys}"));
+                    cfg.talk_keys = keys;
+                    config::save(&cfg);
+                }
                 hotkey::Event::ToScratch => {
                     if held_since.is_some() && !cancelled && !to_scratch {
                         to_scratch = true;
@@ -813,7 +822,7 @@ fn main() {
             }
         }
     });
-    hotkey::run(tx, double_tap);
+    hotkey::run(tx, double_tap, talk_keys);
 }
 
 #[cfg(not(windows))]

@@ -29,6 +29,12 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 2.0.0 to 2.0.1
 ## Use
 
 - **Talk:** hold Ctrl+Win and talk. A small "Listening" pill appears at the bottom of the screen. Release to paste. Say "new line" or "new paragraph" for line breaks. Filler words (um, uh) are removed.
+- **Choose your own talk keys:** tray > More settings > **Choose talk keys...**, hold the keys you want, let go, and click Use these keys. The rest of this page says Ctrl+Win; read your own keys instead.
+  - Any mix of Ctrl, Win, Alt and Shift works, with or without one other key (Ctrl+Space, Win+H). So does an F-key, Caps Lock, Right Ctrl or Right Alt by itself. Most laptops' Fn key can't be used, because Windows never sees it.
+  - Keys that already do something are taken over while Talk To Me runs, and the window tells you what they did when it knows. Quit or pause Talk To Me and they do that again.
+  - That works for talk keys with a main key, like Ctrl+Space or F9. Ctrl, Win, Alt and Shift by themselves are always shared with other apps.
+  - The major ones are refused: Ctrl+Alt+Del, Win+L, Ctrl+Shift+Esc, Alt+Tab, Alt+F4, anything with Esc, and Ctrl with C, V, X, Z, Y, A or S.
+  - If Shift or Alt is one of your talk keys, switch speed or open the scratchpad from the tray instead.
 - **Shortcuts still work:** pressing another key while holding (e.g. Ctrl+Win+Left) cancels dictation.
 - **Accurate or Fast:** **Ctrl+Win+Shift** flips between them, and the Listening pill shows ⚡ in Fast. In Accurate, phrases under 3 s still go through Fast, because they come out the same and appear sooner. **More settings > Full accurate** uses Accurate for everything.
 - **Hands-free:** double-tap Ctrl+Win, or press Ctrl+Win+Space. It keeps listening with no keys held.
@@ -67,7 +73,6 @@ Most settings are in the tray menu. The rest are in `%LOCALAPPDATA%\TalkToMe\set
   - Train on my voice and Read aloud (clips you already recorded stay in `%LOCALAPPDATA%\TalkToMe\training`)
   - The shortcut hints panel
   - Single-tap hands-free
-  - Custom talk keys
   - Choosing a microphone (it uses the Windows default)
   - Typing instead of pasting
 - The Python app's source (`talktome.py`) is still in the repo, for reference and for the voice-training scripts.

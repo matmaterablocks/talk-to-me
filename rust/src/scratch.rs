@@ -1,4 +1,4 @@
-//! The scratchpad: a small notepad window. Talk into it with Ctrl+Win+Alt; text also lands here when the
+//! The scratchpad: a small notepad window. Talk into it by adding Alt to the talk keys; text also lands here when the
 //! window you started talking in has closed. Each dictation is also put on the clipboard.
 //! Lives on the hook/UI thread like the pill; other threads only post to it.
 

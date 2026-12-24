@@ -9,10 +9,10 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Config {
     /// whisper.cpp ggml models. Fast is always loaded; Accurate is loaded too when its file exists,
-    /// so Ctrl+Win+Shift switches instantly.
+    /// so adding Shift to the talk keys switches instantly.
     pub fast_model: PathBuf,
     pub accurate_model: PathBuf,
-    /// "accurate" or "fast". Saved when you switch with Ctrl+Win+Shift.
+    /// "accurate" or "fast". Saved when you switch with Shift + the talk keys.
     pub mode: String,
     /// In Accurate, takes shorter than this go through Fast (same words on a short phrase, ~1 s sooner).
     pub accurate_short_seconds: f32,
@@ -40,7 +40,10 @@ pub struct Config {
     pub auto_restart_hours: f32,
     /// Seconds counter in the Listening pill while you talk (testing aid, off by default).
     pub show_timer: bool,
-    /// Double-tap the talk keys (or Ctrl+Win+Space) for hands-free: listens until any key or click,
+    /// The keys to hold while you talk: "ctrl+win", "right ctrl", "ctrl+space", "f9"... Easiest to change with
+    /// tray > More settings > Choose talk keys, which says what can't be used (keys.rs has the rules).
+    pub talk_keys: String,
+    /// Double-tap the talk keys (or add Space to them) for hands-free: listens until any key or click,
     /// then pastes where you started. Esc throws the take away.
     pub double_tap_handsfree: bool,
     /// A hands-free take stops by itself after this long and is transcribed (the pill counts down the last 30 s).
@@ -97,6 +100,7 @@ impl Default for Config {
             keep_awake_gap_ms: 20,
             auto_restart_hours: 3.0,
             show_timer: false,
+            talk_keys: crate::keys::TalkKeys::DEFAULT.stored(),
             double_tap_handsfree: true,
             tap_limit_minutes: 5.0,
             paste_only_same_window: true,
@@ -163,6 +167,15 @@ pub fn load() -> Config {
             cfg
         }
     }
+}
+
+/// The talk keys from the settings, or Ctrl + Win when they can't be used (a typo in the file, say).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn talk_keys(cfg: &Config) -> crate::keys::TalkKeys {
+    crate::keys::TalkKeys::parse(&cfg.talk_keys).unwrap_or_else(|why| {
+        crate::log::note(&format!("talk_keys in the settings: {why} Using Ctrl + Win."));
+        crate::keys::TalkKeys::DEFAULT
+    })
 }
 
 pub fn save(cfg: &Config) {

@@ -30,6 +30,10 @@ pub enum Event {
     Toggle,
     /// Tray menu: pick Fast (true) or Accurate (false).
     SetFast(bool),
+    /// Tray menu: Light (PCs without a graphics card).
+    SetLight,
+    /// Light (true) or Fast (false) finished downloading (or failed to) after you switched to it.
+    SmallReady(bool),
     /// Tray menu: flip a setting on or off.
     Flip(crate::ui::Setting),
     /// Alt with Ctrl+Win: this take goes to the scratchpad.

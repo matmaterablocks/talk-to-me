@@ -11,6 +11,8 @@ pub struct Transcriber {
     state: whisper_rs::WhisperState,
     threads: i32,
     pub trim: bool,
+    /// The shortest window `trim` goes down to, in seconds.
+    min_window: f32,
     pub fallback: bool,
     language: String,
     /// The settings file's initial_prompt: used when the word list is empty.
@@ -38,6 +40,8 @@ impl Transcriber {
             state,
             threads,
             trim: cfg.trim_encoder,
+            // 8 s made Light 20% quicker on short takes with the same words (48 clips, clean and noisy).
+            min_window: if model == cfg.light_model { 8.0 } else { 10.0 },
             fallback: false,
             language: cfg.language.clone(),
             base_prompt: cfg.initial_prompt.clone(),
@@ -45,6 +49,22 @@ impl Transcriber {
         };
         let _ = t.transcribe(&vec![0.0; crate::audio::WHISPER_RATE as usize]); // warm-up
         Ok(t)
+    }
+
+    /// Seconds a short take needs on this PC: the best of up to 3 tries, so a busy moment doesn't count
+    /// against it. Stops as soon as it's clearly under or over `limit`.
+    pub fn time_short_take(&mut self, limit: f32) -> f32 {
+        let silence = vec![0.0; crate::audio::WHISPER_RATE as usize];
+        let mut best = f32::INFINITY;
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let _ = self.pass(&silence, "", 0.0);
+            best = best.min(t.elapsed().as_secs_f32());
+            if best < limit || best > limit * 2.0 {
+                break;
+            }
+        }
+        best
     }
 
     /// A second working state on this model that only runs the encoder, to keep a laptop GPU at full
@@ -148,9 +168,9 @@ impl Transcriber {
         // A runaway loop can't go on for long: nobody says more than ~12 tokens a second.
         p.set_max_tokens((secs * 12.0) as i32 + 32);
         if self.trim {
-            // Same window as the Python app's chunk_length: the take + 2 s, at least 10 s, at most 30 s
+            // Same window as the Python app's chunk_length: the take + 2 s, at least 10 s (8 for Light), at most 30 s
             // (50 encoder frames per second; 1500 = the full window). Shorter windows made Whisper repeat itself.
-            p.set_audio_ctx(((secs + 2.0).clamp(10.0, 30.0) * 50.0).ceil() as i32);
+            p.set_audio_ctx(((secs + 2.0).clamp(self.min_window, 30.0) * 50.0).ceil() as i32);
         }
         self.state.full(p, audio).map_err(|e| e.to_string())?;
         let mut text = String::new();
@@ -262,6 +282,9 @@ impl Transcriber {
     pub fn transcribe(&mut self, _: &[f32]) -> Result<String, String> {
         unreachable!()
     }
+    pub fn time_short_take(&mut self, _: f32) -> f32 {
+        0.0
+    }
     pub fn warmer(&self) -> Option<Warmer> {
         None
     }
@@ -332,11 +355,43 @@ pub fn prompt_text(hint: &str, context: &str) -> String {
 fn physical_cores() -> i32 {
     // Logical / 2 matches hyper-threaded laptops (the Python app's cpu_threads = physical cores).
     let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    threads_for(logical, hyper_threaded())
+}
+
+/// Small CPUs without hyper-threading (many tablets: 4 logical = 4 real cores) use all of them. Bigger ones
+/// without it mix fast and slow cores, where half is the safer pick.
+fn threads_for(logical: usize, hyper_threaded: bool) -> i32 {
+    if !hyper_threaded && logical <= 4 {
+        return logical.max(1) as i32;
+    }
     (logical / 2).max(1) as i32
+}
+
+/// Whether any CPU core runs two threads. Assumed when Windows doesn't say.
+fn hyper_threaded() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::*;
+        let mut cores: Vec<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> = vec![std::mem::zeroed(); 1024];
+        let mut bytes = std::mem::size_of_val(&cores[..]) as u32;
+        if GetLogicalProcessorInformation(cores.as_mut_ptr(), &mut bytes) != 0 {
+            cores.truncate(bytes as usize / std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>());
+            return cores.iter().any(|c| c.Relationship == RelationProcessorCore && c.ProcessorMask.count_ones() > 1);
+        }
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_cpus_without_hyper_threading_use_every_core() {
+        assert_eq!(super::threads_for(4, true), 2); // Surface Pro 3
+        assert_eq!(super::threads_for(4, false), 4);
+        assert_eq!(super::threads_for(12, true), 6);
+        assert_eq!(super::threads_for(8, false), 4);
+    }
+
     #[test]
     fn prompt_joins_hint_and_recent_context() {
         assert_eq!(super::prompt_text("Kubernetes, Talk To Me", ""), "Kubernetes, Talk To Me");

@@ -9,7 +9,7 @@ Since 2.0 the Windows app is a single small program written in Rust (`rust/`), r
 Download [TalkToMe-Setup.exe](https://github.com/matmaterablocks/talk-to-me/releases/latest/download/TalkToMe-Setup.exe) and run it. It's a normal Windows installer of about 9 MB, with no admin rights, no Python and no PowerShell. It installs into `%LOCALAPPDATA%\Programs\TalkToMe` and keeps your settings, word lists and speech models in `%LOCALAPPDATA%\TalkToMe`. You can uninstall it from Settings > Apps. Until the installer is code-signed, Windows may show "Windows protected your PC": click **More info** > **Run anyway**.
 
 - **First start** downloads the speech models once. Fast (`small.en`, 264 MB) comes first, so you can dictate within a minute or so. Accurate (`large-v3-turbo`, 574 MB) follows in the background. Each download is checked against its SHA-256.
-- **Graphics card:** with a dedicated graphics card (NVIDIA, AMD or Intel Arc), both models run on it through Vulkan, using the normal graphics driver with no extra libraries. Without one, everything runs on the CPU through Fast, because Accurate's big model takes several seconds per take on a CPU.
+- **Graphics card:** with a dedicated graphics card (NVIDIA, AMD or Intel Arc), both models run on it through Vulkan, using the normal graphics driver with no extra libraries. Without one, everything runs on the CPU, because Accurate's big model takes several seconds per take there. On the first start the app times the CPU: quick ones use Fast, and slow ones (older tablets like a Surface Pro 3) use **Light**, a smaller model (`base.en`, 82 MB).
 - **Coming from the Python app (1.x):** it updates itself to 2.0, or you can run the installer over it. It installs into the same place, keeps your shortcuts, and brings over your settings, word list and fixes. The Python program files (about 1 GB) are removed by the installer. Its old speech models (about 2 GB) are deleted once the new ones are working. Script installs (`%USERPROFILE%\TalkToMe`) are moved over by their last update.
 
 For company IT (what it touches, network use, Group Policy settings, silent and offline installs), see [docs/IT-DEPLOYMENT.md](docs/IT-DEPLOYMENT.md).
@@ -31,11 +31,12 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 2.0.0 to 2.0.1
 - **Talk:** hold Ctrl+Win and talk. A small "Listening" pill appears at the bottom of the screen. Release to paste. Say "new line" or "new paragraph" for line breaks. Filler words (um, uh) are removed.
 - **Shortcuts still work:** pressing another key while holding (e.g. Ctrl+Win+Left) cancels dictation.
 - **Accurate or Fast:** **Ctrl+Win+Shift** flips between them, and the Listening pill shows ⚡ in Fast. In Accurate, phrases under 3 s still go through Fast, because they come out the same and appear sooner. **More settings > Full accurate** uses Accurate for everything.
+- **Light or Fast without a graphics card:** the app picks one for the PC it's on. Change it with tray > Speed, or Ctrl+Win+Shift. Light is quicker and makes a few more mistakes.
 - **Hands-free:** double-tap Ctrl+Win, or press Ctrl+Win+Space. It keeps listening with no keys held.
   - To stop and paste, press any key (that key isn't typed), click anywhere, or tap Ctrl+Win again.
   - Esc throws the take away.
   - It stops by itself after 5 minutes, and the pill counts down the last 30 seconds.
-- **Long takes:** after 20 s the audio is transcribed in pieces while you keep talking, so only the last piece is left when you stop. The pill also shows the last words heard. Click the pill to open everything heard so far in a scrollable panel. Turn this off with More settings > Show words as I talk.
+- **Long takes:** after 20 s (10 s on a slow CPU) the audio is transcribed in pieces while you keep talking, so only the last piece is left when you stop. The pill also shows the last words heard. Click the pill to open everything heard so far in a scrollable panel. (Slow CPUs skip the live words, so they don't hold up the result.) Turn this off with More settings > Show words as I talk.
 - **Scratchpad:** **Ctrl+Win+Alt** (hold) dictates into the scratchpad window instead of the app you're in.
 - **Paste back where I started talking** (on by default): if you click into another window while it listens or transcribes, the text still goes to the window you started in. If that window has closed, the text goes to the scratchpad.
 - **Voice commands** (tray): "bullet list" ... "end list", "numbered list", "bold" ... "end bold", and "first ... second ... third ..." for automatic numbered lists. Spoken punctuation works too: "semicolon", "open paren" ... "close paren", "question mark", "comma", "period" and more. Lists and bold are pasted as real formatting in Word, Outlook, Gmail and Google Docs, and as Markdown elsewhere.
@@ -48,11 +49,12 @@ Publishing an update (for the maintainer): change `VERSION` (e.g. 2.0.0 to 2.0.1
 Most settings are in the tray menu. The rest are in `%LOCALAPPDATA%\TalkToMe\settings.json` (tray > More settings > Edit settings file). After editing it, open **Talk To Me** from the Start menu or Desktop; if it's already running, that restarts it.
 
 - `mode`: `accurate` (default) or `fast`. `accurate_short_seconds` (3) and `full_accurate` control the short-phrase rule.
+- `light` (only without a graphics card): `auto` picks Light or Fast from the CPU's speed, `on` and `off` are your own choice. Set `cpu_fast_seconds` to 0 to have the CPU timed again.
 - `release_tail_ms` (200): keeps listening this long after you let go, unless you'd already stopped talking, so a last word isn't cut off. `preroll_ms` (400) keeps audio from just before you press.
 - `live_preview` and `live_preview_after_seconds` (20): the words in the pill on long takes.
 - `tap_limit_minutes` (5): the longest hands-free take.
 - `gpu_device`: -1 picks the dedicated graphics card. Set 0, 1, ... to choose one, including built-in graphics. `use_gpu: false` forces the CPU.
-- `fast_model` / `accurate_model`: other ggml models from [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) if you want them.
+- `fast_model` / `accurate_model` / `light_model`: other ggml models from [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) if you want them.
 - **Privacy:** nothing you say is stored.
   - Audio stays in memory and is dropped after each take.
   - `talktome-rs.log` only records timings and errors, and is capped at about 1 MB.

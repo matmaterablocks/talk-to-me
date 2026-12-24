@@ -291,14 +291,14 @@ impl Recorder {
     }
 
     /// Long takes: where to cut off the audio not yet sent (from `start` on) for a pass while you keep
-    /// talking. None until 20 s are waiting; then the quietest 300 ms after the first 15 s, if it's a
-    /// pause, or wherever it is once 27 s are waiting. Port of the Python app's _streamer.
-    pub fn next_cut(&self, start: usize) -> Option<usize> {
+    /// talking. None until `cuts.wait` s are waiting; then the quietest 300 ms after the first `cuts.after` s, if
+    /// it's a pause, or wherever it is once `cuts.force` s are waiting. Port of the Python app's _streamer.
+    pub fn next_cut(&self, start: usize, cuts: &Cuts) -> Option<usize> {
         let s = self.shared.lock().unwrap();
         if !s.recording {
             return None;
         }
-        find_cut(&s.take[start.min(s.take.len())..], self.rate.get()).map(|cut| start + cut)
+        find_cut(&s.take[start.min(s.take.len())..], self.rate.get(), cuts).map(|cut| start + cut)
     }
 
     /// The last `max_secs` of the take, not earlier than `from`, as 16 kHz mono (live preview).
@@ -377,10 +377,22 @@ fn boost_this_thread() {
     }
 }
 
+/// When a long take is cut into pieces, in seconds (see `Recorder::next_cut`).
+pub struct Cuts {
+    pub wait: usize,
+    pub after: usize,
+    pub force: usize,
+}
+
+pub const CUTS: Cuts = Cuts { wait: 20, after: 15, force: 27 };
+
+/// On a slow CPU a pass over 15-20 s costs seconds, so cut sooner: less is left to do when you let go.
+pub const CUTS_SLOW_CPU: Cuts = Cuts { wait: 10, after: 7, force: 16 };
+
 /// See `Recorder::next_cut`. Returns an offset into `pending`.
-fn find_cut(pending: &[f32], rate: u32) -> Option<usize> {
+fn find_cut(pending: &[f32], rate: u32, cuts: &Cuts) -> Option<usize> {
     let rate = rate as usize;
-    if pending.len() < 20 * rate {
+    if pending.len() < cuts.wait * rate {
         return None;
     }
     let frame = (rate / 20).max(1); // 50 ms
@@ -390,7 +402,7 @@ fn find_cut(pending: &[f32], rate: u32) -> Option<usize> {
         return None;
     }
     let win: Vec<f32> = rms.windows(6).map(|w| w.iter().sum::<f32>() / 6.0).collect(); // 300 ms
-    let (lo, hi) = (15 * 20, win.len().saturating_sub(4));
+    let (lo, hi) = (cuts.after * 20, win.len().saturating_sub(4));
     if hi <= lo {
         return None;
     }
@@ -402,8 +414,8 @@ fn find_cut(pending: &[f32], rate: u32) -> Option<usize> {
     } else {
         (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
     };
-    if win[i] > 0.5 * median && pending.len() < 27 * rate {
-        return None; // no pause yet: wait for one (forced cut at 27 s)
+    if win[i] > 0.5 * median && pending.len() < cuts.force * rate {
+        return None; // no pause yet: wait for one (forced cut at `cuts.force`)
     }
     Some((i + 3) * frame)
 }
@@ -457,16 +469,22 @@ mod tests {
         let r = rate as usize;
         let talk = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect() };
         // 19 s: too early to cut.
-        assert_eq!(super::find_cut(&talk(19 * r), rate), None);
+        assert_eq!(super::find_cut(&talk(19 * r), rate, &super::CUTS), None);
         // 18 s talk, 0.5 s pause, 3 s talk: cut inside the pause.
         let mut a = talk(18 * r);
         a.extend(vec![0.0f32; r / 2]);
         a.extend(talk(3 * r));
-        let cut = super::find_cut(&a, rate).expect("cut");
+        let cut = super::find_cut(&a, rate, &super::CUTS).expect("cut");
         assert!(cut >= 18 * r && cut <= 18 * r + r / 2, "cut at {cut}");
         // 22 s with no pause: wait; 27 s: forced cut.
-        assert_eq!(super::find_cut(&talk(22 * r), rate), None);
-        assert!(super::find_cut(&talk(27 * r), rate).is_some());
+        assert_eq!(super::find_cut(&talk(22 * r), rate, &super::CUTS), None);
+        assert!(super::find_cut(&talk(27 * r), rate, &super::CUTS).is_some());
+        // On a slow CPU sooner: 8 s talk, a pause, 2 s talk.
+        let mut b = talk(8 * r);
+        b.extend(vec![0.0f32; r / 2]);
+        b.extend(talk(2 * r));
+        let cut = super::find_cut(&b, rate, &super::CUTS_SLOW_CPU).expect("early cut");
+        assert!(cut >= 8 * r && cut <= 8 * r + r / 2, "cut at {cut}");
     }
 
     #[test]

@@ -146,19 +146,31 @@ jobs:
           Write-Host "Installed TalkToMe.exe $ver ($([math]::Round((Get-Item "$app\TalkToMe.exe").Length/1MB, 1)) MB)"
           if ($ver -ne (Get-Content VERSION -Raw).Trim()) { throw "installed exe is $ver" }
 
-          # 3. First start: brings the Python settings over, downloads the Fast model, loads it. (No microphone
-          #    on this runner, so it stops there; that's expected.)
-          $p = Start-Process "$app\TalkToMe.exe" -PassThru
+          # 3. First start: brings the Python settings over. No graphics card here, so it downloads the Light model,
+          #    times this CPU with it, and stays on Light or goes on to download Fast. (No microphone on this
+          #    runner, so it stops there; that's expected.)
           $log = "$data\talktome-rs.log"
-          for ($i = 0; $i -lt 300 -and -not $p.HasExited; $i++) {
-            Start-Sleep 1
-            if ((Test-Path $log) -and (Select-String $log -Pattern 'loaded .*small|mic:' -Quiet)) { Start-Sleep 3; break }
+          function Start-App($until) {
+            $p = Start-Process "$app\TalkToMe.exe" -PassThru
+            for ($i = 0; $i -lt 300 -and -not $p.HasExited; $i++) {
+              Start-Sleep 1
+              if ((Test-Path $log) -and (Select-String $log -Pattern $until -Quiet)) { Start-Sleep 3; break }
+            }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep 1 }
+            Get-Content $log
           }
-          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep 1 }
-          Get-Content "$data\talktome-rs.log"
+          Start-App 'mic:'
           $s = Get-Content "$data\settings.json" -Raw | ConvertFrom-Json
           if ($s.mode -ne 'fast' -or $s.voice_punctuation -ne $false -or $s.release_tail_ms -ne 150 -or $s.auto_update -ne $false) { throw "Python settings didn't carry over: $($s | ConvertTo-Json)" }
-          if (-not (Select-String "$data\talktome-rs.log" -Pattern 'got ggml-small.en-q8_0.bin' -Quiet)) { throw "Fast model wasn't downloaded" }
+          if (-not (Select-String $log -Pattern 'loaded .*ggml-base.en-q8_0.bin' -Quiet)) { throw "Light model didn't load" }
+          if (-not (Select-String $log -Pattern 'this CPU: about .* so using (Light|Fast)' -Quiet)) { throw "this CPU wasn't timed" }
+          if (-not ($s.cpu_fast_seconds -gt 0)) { throw "the CPU timing wasn't saved" }
+          # Fast picked by hand: fetched and used whatever the timing said.
+          $s.light = 'off'
+          $s | ConvertTo-Json | Set-Content "$data\settings.json"
+          Remove-Item $log
+          Start-App 'loaded .*ggml-small.en-q8_0.bin|mic:'
+          if (-not (Test-Path "$data\models\ggml-small.en-q8_0.bin")) { throw "Fast model wasn't downloaded" }
           if (-not (Select-String "$data\talktome-rs.log" -Pattern 'loaded .*ggml-small.en-q8_0.bin' -Quiet)) { throw "Fast model didn't load" }
           if (Test-Path "$data\models\small.en") { throw "the Python app's model wasn't removed" }
           if (-not (Test-Path "$data\words.txt")) { throw "words.txt is gone" }

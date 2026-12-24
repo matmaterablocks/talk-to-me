@@ -105,9 +105,16 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    removed once the new ones load. Self-update (rust/src/update.rs) and IT policies (rust/src/policy.rs) as in
    Python. Script installs get packaging/handover/talktome.py in TalkToMe.zip, which runs the new installer.
    build-rust.yml tests install over Python 1.1.1, first start, restart, update, uninstall. Not done: code signing.)
-10. **Not ported** (Python-only features dropped in 2.0 unless asked for): optional Claude cleanup, Train on my
+10. **Light, for PCs without a graphics card** (after 2.0.3): base.en q8_0 instead of small.en. The first start on such
+   a PC times a short take (`cpu_fast_seconds`) and uses Light when Fast would need over 1.5 s; tray > Speed or
+   Ctrl+Win+Shift switches (saved as `light` on/off). Slow CPUs also get
+   long takes cut into pieces from 10 s on instead of 20, and no live preview.
+   Two cores of an EPYC 7763, 5 s / 18 s takes: small.en q8_0 1.70 / 4.1 s, base.en q8_0 0.48 / 1.15 s (0.38 s with
+   an 8 s window), base.en q5_1 0.63 / 1.4 s, tiny.en q8_0 0.23 / 0.55 s. Word errors on 96 LibriSpeech clips, clean /
+   noisy (12 dB): small 4.2 / 5.6%, base 5.7 / 9%, tiny 8.5 / 13% (tiny also made things up on short takes).
+11. **Not ported** (Python-only features dropped in 2.0 unless asked for): optional Claude cleanup, Train on my
     voice / Read aloud, shortcut hints panel, tap to toggle, choosing a microphone, type mode.
-11. ~~Custom talk keys~~ (done: tray > More settings > Choose talk keys...; rules in rust/src/keys.rs, window in
+12. ~~Custom talk keys~~ (done: tray > More settings > Choose talk keys...; rules in rust/src/keys.rs, window in
     keypick.rs. A main key is swallowed in the hook, which is what makes it win over other programs' shortcuts.)
 
 ## Stays in Python for now

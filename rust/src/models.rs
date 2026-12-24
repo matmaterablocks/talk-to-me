@@ -19,6 +19,14 @@ pub const FAST: Model = Model {
     sha256: "67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067",
 };
 
+/// Light: base.en, 8-bit. For PCs without a graphics card where Fast takes too long.
+pub const LIGHT: Model = Model {
+    file: "ggml-base.en-q8_0.bin",
+    name: "Light",
+    size: 81_781_811,
+    sha256: "a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e",
+};
+
 /// Accurate: large-v3-turbo, 5-bit (same words as 8-bit, smaller and as fast). Only used with a graphics card.
 pub const ACCURATE: Model = Model {
     file: "ggml-large-v3-turbo-q5_0.bin",

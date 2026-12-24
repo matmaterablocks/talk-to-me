@@ -67,6 +67,29 @@ fn pick_accurate(cfg: &config::Config, have_accurate: bool, samples: usize) -> b
         && (cfg.full_accurate || samples as f32 >= cfg.accurate_short_seconds * audio::WHISPER_RATE as f32)
 }
 
+/// A CPU that needs longer than this for a short take with Fast gets Light instead (light = "auto").
+/// Two-core tablets need several seconds; a six-core laptop about 1 s.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SLOW_CPU_SECONDS: f32 = 1.5;
+
+/// How much longer Fast takes than Light on a short take on the same CPU (1.70 s vs 0.38 s on two cores of an
+/// EPYC 7763), to judge a PC before Fast is downloaded.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FAST_VS_LIGHT: f32 = 4.5;
+
+/// Without a graphics card: Light (true) or Fast (false). None: "auto" and this CPU hasn't been timed yet.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_light(cfg: &config::Config) -> Option<bool> {
+    match cfg.light.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        // Your own model in fast_model: use that.
+        _ if cfg.fast_model.file_name() != config::Config::default().fast_model.file_name() => Some(false),
+        _ if cfg.cpu_fast_seconds > 0.0 => Some(cfg.cpu_fast_seconds > SLOW_CPU_SECONDS),
+        _ => None,
+    }
+}
+
 /// True when a mouse button went down since the last call (`was` keeps left/right/middle).
 #[cfg(windows)]
 fn new_click(was: &mut [bool; 3]) -> bool {
@@ -141,12 +164,12 @@ fn main() {
                 ""
             }
         ));
-        // A dedicated graphics card runs both models; without one everything runs on the CPU through Fast
-        // (Accurate's big model takes several seconds a take on a CPU).
+        // A dedicated graphics card runs both models; without one everything runs on the CPU through Fast,
+        // or through the smaller Light on slow ones (Accurate's big model takes several seconds a take on a CPU).
         let gpu = stt::GPU_BUILD && cfg.use_gpu && (cfg.gpu_device >= 0 || stt::has_dedicated_gpu());
         let mut run_cfg = cfg.clone();
         run_cfg.use_gpu = gpu;
-        log::note(if gpu { "using the graphics card" } else { "no graphics card in use: CPU, Fast only" });
+        log::note(if gpu { "using the graphics card" } else { "no graphics card in use: CPU, Fast or Light" });
         let load = |c: &config::Config, path: &std::path::Path| {
             let t = Instant::now();
             let r = stt::Transcriber::load(c, path);
@@ -156,34 +179,77 @@ fn main() {
             }
             r.ok()
         };
-        // Fast is needed before anything works: fetch it now (first start), showing progress in the pill.
-        let mut attempt = 0u32;
-        loop {
-            let mut status = |s: &str| ui::show(&format!("\u{2B07}  {s}"), ui::AMBER);
-            match models::ensure(&models::FAST, &cfg.fast_model, &mut status, &|| false) {
-                Ok(()) => break,
-                Err(e) => {
-                    log::note(&e);
-                    attempt += 1;
-                    let wait = 30 * attempt.min(10) as u64;
-                    ui::show(
-                        &format!("Talk To Me: couldn't get the speech model. Trying again in {wait} s"),
-                        ui::AMBER,
-                    );
-                    std::thread::sleep(Duration::from_secs(wait));
+        let (fast_path, light_path) = (cfg.fast_model.clone(), cfg.light_model.clone());
+        let small_path = |light: bool| if light { &light_path } else { &fast_path };
+        let small_model = |light: bool| if light { &models::LIGHT } else { &models::FAST };
+        // The small model (Fast, or Light) is needed before anything works: fetch it now (first start), showing
+        // progress in the pill. Gives back which one it got: if Light can't be had (offline, IT policy), Fast will do.
+        let fetch_small = |light: bool| -> bool {
+            let mut attempt = 0u32;
+            loop {
+                let mut status = |s: &str| ui::show(&format!("\u{2B07}  {s}"), ui::AMBER);
+                let mut get = |light: bool| {
+                    models::ensure(small_model(light), small_path(light), &mut status, &|| false)
+                        .map(|()| light)
+                        .inspect_err(|e| log::note(e))
+                };
+                let got = get(light);
+                match if light { got.or_else(|_| get(false)) } else { got } {
+                    Ok(got) => return got,
+                    Err(_) => {
+                        attempt += 1;
+                        let wait = 30 * attempt.min(10) as u64;
+                        ui::show(
+                            &format!("Talk To Me: couldn't get the speech model. Trying again in {wait} s"),
+                            ui::AMBER,
+                        );
+                        std::thread::sleep(Duration::from_secs(wait));
+                    }
+                }
+            }
+        };
+        let load_small = |light: bool| -> stt::Transcriber {
+            if !crashlog::quiet_start() {
+                ui::show("Loading speech model...", ui::AMBER);
+            }
+            load(&run_cfg, small_path(light)).unwrap_or_else(|| {
+                ui::show("Talk To Me: speech model didn't load (see the log)", ui::AMBER);
+                std::thread::sleep(Duration::from_secs(8));
+                crashlog::exit(1)
+            })
+        };
+        // `fast` is the small model in use: Fast, or Light on a slow PC without a graphics card.
+        let picked = if gpu { Some(false) } else { pick_light(&cfg) };
+        // Not timed yet: time whichever is here already, else Light (the smaller download).
+        let mut light = fetch_small(picked.unwrap_or(!models::present(&models::FAST, &fast_path)));
+        let mut fast = load_small(light);
+        if picked.is_none() {
+            let secs = {
+                let factor = if light { FAST_VS_LIGHT } else { 1.0 };
+                fast.time_short_take(SLOW_CPU_SECONDS / factor) * factor
+            };
+            cfg.cpu_fast_seconds = secs;
+            config::save(&cfg);
+            let want = secs > SLOW_CPU_SECONDS;
+            log::note(&format!(
+                "this CPU: about {secs:.1} s for a short take with Fast, so using {}",
+                if want { "Light" } else { "Fast" }
+            ));
+            if want != light {
+                let got = fetch_small(want);
+                if got != light {
+                    light = got;
+                    fast = load_small(light);
                 }
             }
         }
-        if !crashlog::quiet_start() {
-            ui::show("Loading speech model...", ui::AMBER);
-        }
-        let Some(mut fast) = load(&run_cfg, &cfg.fast_model) else {
-            ui::show("Talk To Me: speech model didn't load (see the log)", ui::AMBER);
-            std::thread::sleep(Duration::from_secs(8));
-            crashlog::exit(1)
-        };
-        // Accurate: loaded now if it's here, otherwise fetched in the background (Fast handles every take
-        // until it arrives).
+        let slow_cpu = !gpu && cfg.cpu_fast_seconds > SLOW_CPU_SECONDS;
+        let cuts = if slow_cpu { &audio::CUTS_SLOW_CPU } else { &audio::CUTS };
+        // Switched to Fast or Light in the tray, once its file is here: loaded between takes.
+        let mut small_pending: Option<bool> = None;
+        let mut small_downloading = [false; 2]; // Fast, Light
+                                                // Accurate: loaded now if it's here, otherwise fetched in the background (Fast handles every take
+                                                // until it arrives).
         let accurate_path = cfg.accurate_model.clone();
         let mut accurate = None;
         if gpu {
@@ -268,11 +334,13 @@ fn main() {
         HAS_ACCURATE.store(accurate.is_some(), Ordering::Relaxed);
         let fast_now = |cfg: &config::Config| cfg.mode == "fast" || !HAS_ACCURATE.load(Ordering::Relaxed);
         // Tray checkmarks + hover text follow the current mode.
-        let publish = move |cfg: &config::Config| {
+        let publish = move |cfg: &config::Config, light: bool| {
             let fast = fast_now(cfg);
             let mut status = ui::STATUS.lock().unwrap();
             *status = ui::Status {
                 fast,
+                light,
+                cpu_only: !gpu,
                 full_accurate: cfg.full_accurate,
                 has_accurate: HAS_ACCURATE.load(Ordering::Relaxed),
                 double_tap: cfg.double_tap_handsfree,
@@ -286,17 +354,11 @@ fn main() {
                 auto_update: cfg.auto_update,
             };
             update::AUTO.store(cfg.auto_update, Ordering::Relaxed);
-            let paused = status.paused;
+            let tip = status.tip();
             drop(status);
-            ui::set_tray_tip(if paused {
-                "Talk To Me \u{2014} paused"
-            } else if fast {
-                "Talk To Me \u{2014} Fast"
-            } else {
-                "Talk To Me \u{2014} Accurate"
-            });
+            ui::set_tray_tip(tip);
         };
-        publish(&cfg);
+        publish(&cfg, light);
         // "Listening" (or the hands-free hint), plus whole seconds held when the timer is on.
         let listening_label = move |cfg: &config::Config, secs: Option<u64>, hands_free: bool, to_scratch: bool| {
             let icon = if to_scratch {
@@ -330,7 +392,7 @@ fn main() {
         let switch = |cfg: &mut config::Config, fast: bool| {
             cfg.mode = if fast { "fast".into() } else { "accurate".into() };
             config::save(cfg);
-            publish(cfg);
+            publish(cfg, false);
             let label = if fast_now(cfg) { "\u{26A1}  Fast" } else { "\u{25CF}  Accurate" };
             ui::flash(label, ui::CORAL, 1200);
         };
@@ -345,22 +407,24 @@ fn main() {
         let mut last_take_at = Instant::now();
         let mut models_loaded_at = Instant::now();
         // Loads a model again on a fresh GPU context and swaps it in (the old one stays until the new one loads).
-        let fast_path = cfg.fast_model.clone();
-        let reload =
-            |which_accurate: bool, fast: &mut stt::Transcriber, accurate: &mut Option<stt::Transcriber>| -> bool {
-                let path = if which_accurate { &accurate_path } else { &fast_path };
-                match (which_accurate, load(&run_cfg, path)) {
-                    (true, Some(m)) if accurate.is_some() => {
-                        *accurate = Some(m);
-                        true
-                    }
-                    (false, Some(m)) => {
-                        *fast = m;
-                        true
-                    }
-                    _ => false,
+        let reload = |which_accurate: bool,
+                      light: bool,
+                      fast: &mut stt::Transcriber,
+                      accurate: &mut Option<stt::Transcriber>|
+         -> bool {
+            let path = if which_accurate { &accurate_path } else { small_path(light) };
+            match (which_accurate, load(&run_cfg, path)) {
+                (true, Some(m)) if accurate.is_some() => {
+                    *accurate = Some(m);
+                    true
                 }
-            };
+                (false, Some(m)) => {
+                    *fast = m;
+                    true
+                }
+                _ => false,
+            }
+        };
         loop {
             if held_since.is_none() {
                 update::BUSY.store(false, Ordering::Relaxed);
@@ -373,11 +437,23 @@ fn main() {
                     if accurate.is_some() {
                         ui::ACCURATE_NOTE.lock().unwrap().clear();
                         HAS_ACCURATE.store(true, Ordering::Relaxed);
-                        publish(&cfg);
+                        publish(&cfg, light);
                         if cfg.mode == "accurate" {
                             ui::flash("\u{25CF}  Accurate is ready", ui::CORAL, 2000);
                         }
                         cleanup_python_models();
+                    }
+                }
+                if let Some(want) = small_pending.take().filter(|&w| w != light) {
+                    let name = if want { "Light" } else { "Fast" };
+                    ui::show(&format!("Loading {name}..."), ui::AMBER);
+                    if let Some(m) = load(&run_cfg, small_path(want)) {
+                        fast = m;
+                        light = want;
+                        publish(&cfg, light);
+                        ui::flash(&format!("\u{26A1}  {name}"), ui::CORAL, 1200);
+                    } else {
+                        ui::hide();
                     }
                 }
             }
@@ -416,15 +492,17 @@ fn main() {
                             }
                             let samples = (since.elapsed().as_secs_f32() * audio::WHISPER_RATE as f32) as usize;
                             let use_accurate = pick_accurate(&cfg, accurate.is_some(), samples);
-                            // A long take: once 20 s are waiting, transcribe up to the next pause now, so
+                            // A long take: once 20 s (10 on a slow CPU) are waiting, transcribe up to the next pause now, so
                             // only the last part is left when you let go (each pass costs about the same).
                             let cut = if !cancelled && last_cut_check.elapsed() >= Duration::from_millis(250) {
                                 last_cut_check = Instant::now();
-                                mic.next_cut(committed)
+                                mic.next_cut(committed, cuts)
                             } else {
                                 None
                             };
+                            // (Not on a slow CPU: a preview pass there would hold up the real one.)
                             let preview_due = cfg.live_preview
+                                && !slow_cpu
                                 && !cancelled
                                 && since.elapsed().as_secs_f32() >= cfg.live_preview_after_seconds
                                 && last_preview.elapsed() >= Duration::from_millis(1000);
@@ -518,7 +596,7 @@ fn main() {
                         }
                         if let Some(was_accurate) = suspect.take() {
                             mic.keep_alive(Some("a take came out too short"));
-                            if reload(was_accurate, &mut fast, &mut accurate) {
+                            if reload(was_accurate, light, &mut fast, &mut accurate) {
                                 model_reloads += 1;
                             }
                         } else if slept {
@@ -532,8 +610,8 @@ fn main() {
                             mic.keep_alive(Some("idle refresh"));
                             if models_loaded_at.elapsed() >= Duration::from_secs(4 * 3600) {
                                 models_loaded_at = Instant::now();
-                                let a = accurate.is_some() && reload(true, &mut fast, &mut accurate);
-                                let f = reload(false, &mut fast, &mut accurate);
+                                let a = accurate.is_some() && reload(true, light, &mut fast, &mut accurate);
+                                let f = reload(false, light, &mut fast, &mut accurate);
                                 log::note(&format!("idle refresh: models reloaded (fast {f}, accurate {a})"));
                                 model_reloads += 1;
                             }
@@ -593,6 +671,49 @@ fn main() {
                         }
                     }
                 }
+                // Without a graphics card the choice is Fast or Light: remember it, fetch the model if it isn't
+                // here yet (the current one keeps working meanwhile), then switch between takes.
+                hotkey::Event::Toggle | hotkey::Event::SetFast(_) | hotkey::Event::SetLight if !gpu => {
+                    let want = match ev {
+                        hotkey::Event::Toggle => {
+                            cancelled = true;
+                            cfg.light != "on" && (cfg.light == "off" || !light)
+                        }
+                        hotkey::Event::SetLight => true,
+                        _ => false,
+                    };
+                    cfg.light = if want { "on" } else { "off" }.into();
+                    config::save(&cfg);
+                    let path = small_path(want).clone();
+                    if want == light || path.is_file() {
+                        small_pending = Some(want);
+                        if want == light {
+                            ui::flash(if light { "\u{26A1}  Light" } else { "\u{26A1}  Fast" }, ui::CORAL, 1200);
+                        }
+                        continue;
+                    }
+                    let model = small_model(want);
+                    ui::flash(&format!("\u{2B07}  Getting {}, one moment", model.name), ui::AMBER, 2500);
+                    if std::mem::replace(&mut small_downloading[want as usize], true) {
+                        continue;
+                    }
+                    let tx = tx_models.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = models::ensure(model, &path, &mut |_| {}, &|| false) {
+                            log::note(&e);
+                            ui::flash(&format!("Couldn't download {} (see the log)", model.name), ui::AMBER, 4000);
+                        }
+                        let _ = tx.send(hotkey::Event::SmallReady(want));
+                    });
+                }
+                hotkey::Event::SetLight => {} // only offered without a graphics card
+                // Unless you changed your mind while it downloaded.
+                hotkey::Event::SmallReady(got) => {
+                    small_downloading[got as usize] = false;
+                    if (cfg.light == "on") == got && small_path(got).is_file() {
+                        small_pending = Some(got);
+                    }
+                }
                 hotkey::Event::Toggle => {
                     cancelled = true;
                     let to_fast = cfg.mode != "fast";
@@ -613,7 +734,7 @@ fn main() {
                     };
                     *flag = !*flag;
                     config::save(&cfg);
-                    publish(&cfg);
+                    publish(&cfg, light);
                 }
                 hotkey::Event::TalkKeys(keys) => {
                     log::note(&format!("talk keys are now {keys}"));
@@ -701,8 +822,8 @@ fn main() {
                         // again on a fresh GPU context and try once more, instead of failing every take from now on.
                         log::note(&format!("transcribe failed: {e}; reloading the model"));
                         ui::show("\u{25CF}  Reloading the speech model...", ui::AMBER);
-                        let path = if use_accurate { accurate_path.clone() } else { cfg.fast_model.clone() };
-                        if let Some(fresh) = load(&run_cfg, &path) {
+                        let path = if use_accurate { &accurate_path } else { small_path(light) };
+                        if let Some(fresh) = load(&run_cfg, path) {
                             model_reloads += 1;
                             let engine = match (use_accurate, accurate.as_mut()) {
                                 (true, Some(a)) => {
@@ -751,6 +872,11 @@ fn main() {
                             suspect = Some(use_accurate);
                         }
                     }
+                    let model_name = match (use_accurate, light) {
+                        (true, _) => "accurate",
+                        (_, true) => "light",
+                        _ => "fast",
+                    };
                     let result = result.map(|last| {
                         let mut all = early.clone();
                         all.push(last);
@@ -780,7 +906,7 @@ fn main() {
                                 "{secs:.1} s audio ({} early parts) -> {:.2} s ({})",
                                 early.len(),
                                 t.elapsed().as_secs_f32(),
-                                if use_accurate { "accurate" } else { "fast" }
+                                model_name
                             );
                             let stt_s = t.elapsed().as_secs_f32();
                             let (went, sent) = if to_scratch {
@@ -805,7 +931,7 @@ fn main() {
                             log::take(
                                 secs,
                                 early.len(),
-                                if use_accurate { "accurate" } else { "fast" },
+                                model_name,
                                 skipped_tail,
                                 stt_s,
                                 sent.map(|t| (t - released).as_secs_f32()).unwrap_or(-1.0),
@@ -838,6 +964,24 @@ mod tests {
     fn preview_shows_last_words() {
         assert_eq!(last_words("short one", 48), "short one");
         assert_eq!(last_words("alpha beta gamma delta", 12), "\u{2026}gamma delta");
+    }
+
+    #[test]
+    fn slow_cpus_get_light() {
+        let mut cfg = config::Config::default();
+        assert_eq!(pick_light(&cfg), None); // not timed yet
+        cfg.cpu_fast_seconds = 5.0;
+        assert_eq!(pick_light(&cfg), Some(true));
+        cfg.cpu_fast_seconds = 1.0;
+        assert_eq!(pick_light(&cfg), Some(false));
+        cfg.light = "on".into(); // picked by hand
+        assert_eq!(pick_light(&cfg), Some(true));
+        cfg.cpu_fast_seconds = 5.0;
+        cfg.light = "off".into();
+        assert_eq!(pick_light(&cfg), Some(false));
+        cfg.light = "auto".into();
+        cfg.fast_model = "my-voice.bin".into();
+        assert_eq!(pick_light(&cfg), Some(false));
     }
 
     #[test]

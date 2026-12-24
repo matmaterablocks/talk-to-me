@@ -13,7 +13,7 @@ Talk To Me is a push-to-talk dictation app for Windows. Hold Ctrl+Win, speak, le
 | Uninstall entry | HKCU `...\Uninstall\{8E1B6A52-...}_is1` | HKLM |
 | Self-updates | yes, unless turned off by policy | never (IT deploys new versions) |
 
-- Per-user settings, word lists, logs and speech models: `%LOCALAPPDATA%\TalkToMe` (models: 264 MB, plus 574 MB on computers with a graphics card).
+- Per-user settings, word lists, logs and speech models: `%LOCALAPPDATA%\TalkToMe` (models: 264 MB plus 574 MB on computers with a graphics card; without one, 82 MB on slow computers, or 82 MB plus 264 MB).
 - On computers with a graphics driver (`vulkan-1.dll` present) the Vulkan build is installed: recognition runs on a dedicated graphics card (NVIDIA, AMD, Intel Arc) through the normal driver, or on the CPU when there isn't one. Otherwise the CPU build is installed.
 - Installing over Talk To Me 1.x (the Python app) replaces it in place: same folder, shortcuts and uninstall entry; its program files (about 1 GB) are removed, and its settings and word lists are carried over.
 - No services, drivers, scheduled tasks, browser extensions or firewall rules. No admin rights for the default install.
@@ -40,7 +40,7 @@ Add `/ALLUSERS` for a machine-wide install, `/LOG="C:\path\install.log"` for a l
 
 | When | Where | What | Can IT control it? |
 |---|---|---|---|
-| First start | `huggingface.co` and its download CDN | Downloads the model files `ggml-small.en-q8_0.bin` and `ggml-large-v3-turbo-q5_0.bin` (open Whisper models converted by the whisper.cpp project), from a fixed repository commit; each is checked against a SHA-256 built into the app | `ModelDownloads` = 0 blocks it. Supply models with `ModelSource` or a `models` folder next to the installer. |
+| First start | `huggingface.co` and its download CDN | Downloads the model files `ggml-small.en-q8_0.bin` and `ggml-large-v3-turbo-q5_0.bin`, or `ggml-base.en-q8_0.bin` on computers without a graphics card (open Whisper models converted by the whisper.cpp project), from a fixed repository commit; each is checked against a SHA-256 built into the app | `ModelDownloads` = 0 blocks it. Supply models with `ModelSource` or a `models` folder next to the installer. |
 | 20 s after start, then every 6 h | `github.com/matmaterablocks/talk-to-me/releases` (redirects to `objects.githubusercontent.com`) | Reads a small `VERSION` file. If newer: downloads `TalkToMe-Update.exe`, checks its SHA-256 against `SHA256SUMS.txt`, and runs it silently when the user isn't dictating | `Updates` = 0 (off) or 1 (manual only); `UpdateSource` points it at an internal web server or file share |
 
 Proxies: downloads go through Windows' own WinHTTP with the system proxy settings (including automatic proxy scripts) and the Windows certificate store.
@@ -54,12 +54,12 @@ Copy `packaging/policy/TalkToMe.admx` to `PolicyDefinitions` and `en-US/TalkToMe
 | `Updates` | DWORD | 0 = never contact the update server; 1 = only when the user clicks Check for updates; 2 = automatic (default) |
 | `UpdateSource` | String | `https://...` or a folder / UNC path holding `VERSION`, `SHA256SUMS.txt` and `TalkToMe-Update.exe` copied from a release |
 | `ModelDownloads` | DWORD | 0 = never download speech models |
-| `ModelSource` | String | Folder / UNC path holding `ggml-small.en-q8_0.bin` and `ggml-large-v3-turbo-q5_0.bin`, e.g. `\\server\share\TalkToMe\models`. Copied to the user's model folder on first use and checked against its SHA-256 |
+| `ModelSource` | String | Folder / UNC path holding `ggml-small.en-q8_0.bin`, `ggml-large-v3-turbo-q5_0.bin` and `ggml-base.en-q8_0.bin`, e.g. `\\server\share\TalkToMe\models`. Copied to the user's model folder on first use and checked against its SHA-256 |
 | `CloudCleanup`, `LogText` | DWORD | From 1.x; nothing to lock in 2.0, which has no cloud feature and never logs words |
 
 ## Fully offline install
 
-1. On a computer with internet access, install Talk To Me once and let it start (it downloads its models), or download the models yourself. They end up in `%LOCALAPPDATA%\TalkToMe\models`: `ggml-small.en-q8_0.bin`, and `ggml-large-v3-turbo-q5_0.bin` for computers with a graphics card. Both are also at https://huggingface.co/ggerganov/whisper.cpp.
+1. On a computer with internet access, install Talk To Me once and let it start (it downloads its models), or download the models yourself. They end up in `%LOCALAPPDATA%\TalkToMe\models`: `ggml-small.en-q8_0.bin`, `ggml-large-v3-turbo-q5_0.bin` for computers with a graphics card, and `ggml-base.en-q8_0.bin` for slow ones without. They are also at https://huggingface.co/ggerganov/whisper.cpp.
 2. Put that `models` folder next to `TalkToMe-Setup.exe` (or on a share named by `ModelSource`).
 3. Set `ModelDownloads` = 0 and `Updates` = 0. The installer copies the models in, and the app makes no network connections at all.
 

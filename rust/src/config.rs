@@ -12,6 +12,13 @@ pub struct Config {
     /// so adding Shift to the talk keys switches instantly.
     pub fast_model: PathBuf,
     pub accurate_model: PathBuf,
+    /// The small model Light uses, on PCs without a graphics card.
+    pub light_model: PathBuf,
+    /// Light, only on PCs without a graphics card: "auto" (used when Fast would be slow on this CPU), "on", "off".
+    /// Picking Fast or Light in the tray, or Shift + the talk keys, sets on/off.
+    pub light: String,
+    /// What "auto" goes by: seconds a short take needs with Fast on this CPU, measured once. 0 = measure at next start.
+    pub cpu_fast_seconds: f32,
     /// "accurate" or "fast". Saved when you switch with Shift + the talk keys.
     pub mode: String,
     /// In Accurate, takes shorter than this go through Fast (same words on a short phrase, ~1 s sooner).
@@ -24,7 +31,7 @@ pub struct Config {
     pub preroll_ms: u32,
     /// Keep recording this long after release, so last words aren't clipped.
     pub release_tail_ms: u32,
-    /// CPU threads for whisper.cpp. 0 = physical cores (what the Python app found fastest).
+    /// CPU threads for whisper.cpp. 0 = automatic: physical cores (what the Python app found fastest).
     pub threads: u32,
     /// Use the GPU when the build has CUDA or Vulkan.
     pub use_gpu: bool,
@@ -86,6 +93,9 @@ impl Default for Config {
         Self {
             fast_model: app_dir().join("models").join("ggml-small.en-q8_0.bin"),
             accurate_model: app_dir().join("models").join("ggml-large-v3-turbo-q5_0.bin"),
+            light_model: app_dir().join("models").join("ggml-base.en-q8_0.bin"),
+            light: "auto".into(),
+            cpu_fast_seconds: 0.0,
             mode: "accurate".into(),
             accurate_short_seconds: 3.0,
             full_accurate: false,

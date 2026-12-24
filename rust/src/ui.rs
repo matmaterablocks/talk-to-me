@@ -55,6 +55,10 @@ static PANEL_STATE: Mutex<PanelState> =
 #[derive(Clone, Copy)]
 pub struct Status {
     pub fast: bool,
+    /// The small model in use is Light, not Fast.
+    pub light: bool,
+    /// No graphics card in use: Fast or Light only.
+    pub cpu_only: bool,
     pub full_accurate: bool,
     pub has_accurate: bool,
     pub double_tap: bool,
@@ -66,8 +70,21 @@ pub struct Status {
     pub paused: bool,
     pub auto_update: bool,
 }
+impl Status {
+    /// The tray icon's hover text.
+    pub fn tip(&self) -> &'static str {
+        match (self.paused, self.fast, self.light) {
+            (true, ..) => "Talk To Me \u{2014} paused",
+            (_, true, true) => "Talk To Me \u{2014} Light",
+            (_, true, _) => "Talk To Me \u{2014} Fast",
+            _ => "Talk To Me \u{2014} Accurate",
+        }
+    }
+}
 pub static STATUS: Mutex<Status> = Mutex::new(Status {
     fast: false,
+    light: false,
+    cpu_only: false,
     full_accurate: false,
     has_accurate: false,
     double_tap: true,
@@ -434,7 +451,8 @@ const CMD_AUTO_UPDATE: usize = 21;
 const CMD_LOG: usize = 17;
 const CMD_SAVE_TAKE: usize = 22;
 const CMD_RESTART: usize = 23;
-const CMD_TALK_KEYS: usize = 25; // 24 is Light mode (PR 33)
+const CMD_LIGHT: usize = 24;
+const CMD_TALK_KEYS: usize = 25;
 
 /// What you can say (same list as the Python app's tray).
 const VOICE_HINTS: [(&str, &str); 11] = [
@@ -460,6 +478,8 @@ unsafe fn open_path(path: &std::path::Path) {
 unsafe fn tray_menu(hwnd: HWND) {
     let st = STATUS.lock().map(|s| *s).unwrap_or(Status {
         fast: false,
+        light: false,
+        cpu_only: false,
         full_accurate: false,
         has_accurate: false,
         double_tap: true,
@@ -513,7 +533,12 @@ unsafe fn tray_menu(hwnd: HWND) {
         format!("Accurate ({note})")
     };
     item(speed, CMD_ACCURATE, &accurate_label, !st.fast, st.has_accurate);
-    item(speed, CMD_FAST, "Fast", st.fast, true);
+    if st.cpu_only {
+        item(speed, CMD_FAST, "Fast (fewer mistakes)", !st.light, true);
+        item(speed, CMD_LIGHT, "Light (quickest, for tablets and slower PCs)", st.light, true);
+    } else {
+        item(speed, CMD_FAST, "Fast", st.fast, true);
+    }
     submenu(&plus("Speed", "Shift", talk.shift_is_extra()), speed);
     item(m, CMD_PAUSED, "Paused", st.paused, true);
     separator(m);
@@ -568,6 +593,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     match cmd {
         CMD_ACCURATE => emit(Event::SetFast(false)),
         CMD_FAST => emit(Event::SetFast(true)),
+        CMD_LIGHT => emit(Event::SetLight),
         CMD_FULL => emit(Event::Flip(Setting::FullAccurate)),
         CMD_DOUBLE_TAP => {
             crate::hotkey::set_double_tap(!st.double_tap); // this is the hook's own thread
@@ -586,13 +612,7 @@ unsafe fn tray_menu(hwnd: HWND) {
             if let Ok(mut s) = STATUS.lock() {
                 s.paused = !st.paused;
             }
-            set_tray_tip(if !st.paused {
-                "Talk To Me \u{2014} paused"
-            } else if st.fast {
-                "Talk To Me \u{2014} Fast"
-            } else {
-                "Talk To Me \u{2014} Accurate"
-            });
+            set_tray_tip(Status { paused: !st.paused, ..st }.tip());
         }
         CMD_TALK_KEYS => crate::keypick::show(),
         CMD_FIX_WORD => crate::fixword::show(),

@@ -31,7 +31,7 @@ Add `/ALLUSERS` for a machine-wide install, `/LOG="C:\path\install.log"` for a l
 
 ## What it does on the computer
 
-- **Keyboard**: a low-level keyboard hook (`SetWindowsHookEx`, `WH_KEYBOARD_LL`) to notice the Ctrl+Win hotkey. Keystrokes are only compared with the hotkey; they're never stored or sent anywhere.
+- **Keyboard**: a low-level keyboard hook (`SetWindowsHookEx`, `WH_KEYBOARD_LL`) to notice the hotkey (Ctrl+Win, or the keys the user chose; Ctrl+Alt+Del, Win+L and similar can't be chosen). If the hotkey has a main key, like Ctrl+Space, that key press is kept from other programs. Keystrokes are only compared with the hotkey; they're never stored or sent anywhere.
 - **Microphone**: kept open while the app runs so recording starts instantly (Windows shows the mic-in-use icon). Audio is kept in memory only while the hotkey is held and is discarded after it's turned into text.
 - **Typing the text**: puts the text on the clipboard, sends Ctrl+V (`SendInput`), then puts the previous clipboard contents back. It can't type into programs running as administrator.
 - **Log**: `%LOCALAPPDATA%\TalkToMe\talktome-rs.log` records timings and errors only, capped at about 1 MB. Dictated words are never written to it, and no audio or text is saved anywhere.

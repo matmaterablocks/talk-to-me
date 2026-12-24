@@ -92,6 +92,13 @@ fn apply(cfg: &mut Config, old: &Value) {
             *field = v;
         }
     }
+    // ["ctrl", "windows"]; keys that can't be used here leave the default.
+    if let Some(keys) = old.get("hotkey").and_then(Value::as_array) {
+        let names: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+        if let Ok(k) = crate::keys::TalkKeys::parse(&names.join("+")) {
+            cfg.talk_keys = k.stored();
+        }
+    }
     // Installs from before 1.0.10 had no auto_update key and installed updates by themselves.
     cfg.auto_update = b("auto_update").unwrap_or(true);
     if let Some(v) = old.get("update_repo").and_then(Value::as_str) {
@@ -160,5 +167,9 @@ mod tests {
         apply(&mut cfg, &serde_json::from_str(r#"{"model": "large-v3-turbo", "auto_update": false}"#).unwrap());
         assert_eq!(cfg.mode, "accurate");
         assert!(!cfg.auto_update);
+        assert_eq!(cfg.talk_keys, "ctrl+win");
+
+        apply(&mut cfg, &serde_json::from_str(r#"{"hotkey": ["right ctrl"]}"#).unwrap());
+        assert_eq!(cfg.talk_keys, "right ctrl");
     }
 }

@@ -113,7 +113,9 @@ Exe sizes: CPU 1.7 MB, CUDA 49 MB + cudart (cuBLAS ~0.5 GB still needed, as toda
    an 8 s window), base.en q5_1 0.63 / 1.4 s, tiny.en q8_0 0.23 / 0.55 s. Word errors on 96 LibriSpeech clips, clean /
    noisy (12 dB): small 4.2 / 5.6%, base 5.7 / 9%, tiny 8.5 / 13% (tiny also made things up on short takes).
 11. **Not ported** (Python-only features dropped in 2.0 unless asked for): optional Claude cleanup, Train on my
-    voice / Read aloud, shortcut hints panel, tap to toggle, custom talk keys, choosing a microphone, type mode.
+    voice / Read aloud, shortcut hints panel, tap to toggle, choosing a microphone, type mode.
+12. ~~Custom talk keys~~ (done: tray > More settings > Choose talk keys...; rules in rust/src/keys.rs, window in
+    keypick.rs. A main key is swallowed in the hook, which is what makes it win over other programs' shortcuts.)
 
 ## Stays in Python for now
 
